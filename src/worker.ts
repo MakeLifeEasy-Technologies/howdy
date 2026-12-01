@@ -248,11 +248,16 @@ async function requestLoginCode(request: Request, env: WorkerEnv): Promise<Respo
     if (!emailAllowed || !ipAllowed) return accepted
 
     const previous = await env.DB.prepare(
-      'SELECT last_sent_at FROM email_login_codes WHERE email = ?',
+      'SELECT last_sent_at, expires_at, consumed_at FROM email_login_codes WHERE email = ?',
     )
       .bind(email)
-      .first<{ last_sent_at: number }>()
-    if (previous && now - previous.last_sent_at < OTP_RESEND_COOLDOWN_SECONDS) {
+      .first<{ last_sent_at: number; expires_at: number; consumed_at: number | null }>()
+    if (
+      previous &&
+      previous.consumed_at === null &&
+      previous.expires_at > now &&
+      now - previous.last_sent_at < OTP_RESEND_COOLDOWN_SECONDS
+    ) {
       return accepted
     }
 
@@ -305,7 +310,7 @@ async function createOrFindUser(
     await env.DB.prepare(
       `INSERT INTO users (id, phone_hash, email, created_at)
        VALUES (?, ?, ?, ?)
-       ON CONFLICT(email) DO NOTHING`,
+       ON CONFLICT DO NOTHING`,
     )
       .bind(
         crypto.randomUUID(),
