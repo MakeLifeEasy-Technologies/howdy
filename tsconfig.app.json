@@ -22,5 +22,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", ".cloudflare/types/index.d.ts"]
+  "include": ["src", "worker-configuration.d.ts"]
 }

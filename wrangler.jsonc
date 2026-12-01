@@ -1,0 +1,62 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "howdy",
+  "main": "./src/worker.ts",
+  "compatibility_date": "2026-11-23",
+  "upload_source_maps": true,
+  "routes": [
+    {
+      "pattern": "howdy.makelifeeasy.co.in",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "howdy-auth",
+      "database_id": "e413347b-03cd-449b-a3c3-90fd32a3b117",
+      "migrations_dir": "migrations"
+    },
+    {
+      "binding": "MAIL_DB",
+      "database_name": "mailbox",
+      "database_id": "e30090be-b99f-4d0c-91ce-bc1fbd9785a2"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "howdy-media"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "CHAT_ROOMS",
+        "class_name": "ConversationRoom"
+      }
+    ]
+  },
+  "exports": {
+    "ConversationRoom": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  },
+  "vars": {
+    "ACCESS_ISSUER": "https://wispy-resonance-7798.cloudflareaccess.com",
+    "ACCESS_AUD": "b38724ef2569bfe1f70582272f3a1795ac76b0016c28997427c0cc6a9b79738a",
+    "COMPANY_EMAIL_DOMAIN": "makelifeeasy.co.in"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}
