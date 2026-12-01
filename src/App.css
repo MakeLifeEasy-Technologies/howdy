@@ -344,6 +344,17 @@
   background: var(--green-dark);
 }
 
+.primary-button:disabled,
+.back-link:disabled {
+  cursor: not-allowed;
+  opacity: .65;
+}
+
+.primary-button:disabled:hover {
+  transform: none;
+  background: var(--green);
+}
+
 .privacy-note {
   margin-top: 22px;
   color: #9aa19b;
@@ -363,6 +374,13 @@
   font-size: 12px;
 }
 
+.form-notice {
+  margin: 9px 0 16px;
+  color: #456b50;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .back-link {
   margin: 0 0 18px;
   padding: 0;
@@ -371,6 +389,10 @@
   background: transparent;
   cursor: pointer;
   font-size: 12px;
+}
+
+.back-link + .back-link {
+  margin-left: 18px;
 }
 
 .login-footer {
@@ -900,6 +922,16 @@ kbd {
   gap: 5px;
 }
 
+.message-author {
+  color: #78857b;
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.message-own .message-author {
+  text-align: right;
+}
+
 .message-bubble {
   padding: 12px 15px;
   border: 1px solid #eaeee9;
@@ -909,6 +941,8 @@ kbd {
   box-shadow: 0 3px 8px rgba(53, 74, 57, .025);
   font-size: 12px;
   line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .message-own {

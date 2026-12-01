@@ -9,28 +9,38 @@ npm install
 npm run dev
 ```
 
-The local app shell can run without secrets. Sign-in requires a valid Cloudflare Access JWT, which is supplied when the hostname is protected by the configured Access application.
+The app shell can run without secrets. Sign-in requires the `OTP_SECRET` Worker secret and an active employee mailbox in the MakeLifeEasy Mail D1 directory.
 
 ## Company sign-in
 
-The Worker verifies `cf-access-jwt-assertion` against the Cloudflare Access issuer and audience configured in `wrangler.jsonc`, then permits only `@makelifeeasy.co.in` identities with an active, verified mailbox in the Mail app's D1 directory. The Howdy hostname must be included in the Access application that uses those values. Configure that application's policy to require MFA; the active mailbox check enforces the employee invitation/provisioning gate.
+The Worker permits only `@makelifeeasy.co.in` identities with an active, verified mailbox in the Mail app's D1 directory. It places a six-digit, ten-minute sign-in code in that employee's MakeLifeEasy Mail inbox as a message from `info@makelifeeasy.co.in`. This is internal D1-backed mail delivery, not external SMTP. Codes are attempt-limited and rate-limited; successful verification creates a secure, HttpOnly session cookie.
 
-Howdy creates a D1 user record on the first valid Access sign-in. Existing user, conversation, message, and legacy session records are preserved; the current Worker no longer accepts phone sessions.
+Set the HMAC key as a Wrangler secret before deploying:
 
-The Access issuer and audience are public identifiers, not secrets. Do not put credentials or private keys in `wrangler.jsonc`.
+```sh
+npx wrangler secret put OTP_SECRET
+```
+
+Howdy creates a D1 user record on the first successful email-code sign-in. Existing user, conversation, message, and legacy session records are preserved; the Worker does not accept phone sessions or Cloudflare Access identities.
 
 ## Messaging data and media
 
 The D1 migrations define email-linked accounts plus the messaging data model: devices and public key packages, conversations and memberships, ciphertext messages and device envelopes, delivery/read receipts, encrypted attachment metadata, blocks, and fields for sealed push subscriptions. Conversations refer to opaque user IDs.
 
-The Worker declares a private R2 binding named `MEDIA` for encrypted media objects. D1 stores metadata and a SHA-256 digest; the object bytes belong in R2. The browser must encrypt messages and media before sending them. Cloudflare's encryption at rest does not replace end-to-end encryption.
+The Worker declares a private R2 binding named `MEDIA` for encrypted media objects. D1 stores metadata and a SHA-256 digest; the object bytes belong in R2. Cloudflare's encryption at rest does not replace end-to-end encryption.
 
 The Worker now provides authenticated endpoints for direct/group conversation creation, public device-key registration and discovery, and paginated ciphertext/envelope storage and retrieval. Message bodies are accepted only as base64url ciphertext; the server does not encrypt or decrypt them.
 
-The browser E2EE protocol and key lifecycle, real-time delivery, authorized R2 upload/download flows, and call signaling/media are still not implemented. Device registration currently stores public-key strings but does not establish or verify a cryptographic identity. Do not treat the current application as a usable or production-secure encrypted messenger.
+The basic company team room uses a Durable Object WebSocket and stores plaintext chat messages in D1. It is not end-to-end encrypted. Direct/group encrypted messaging, a browser E2EE protocol and key lifecycle, authorized R2 upload/download flows, and call signaling/media are not implemented. Do not use the team room for sensitive messages.
 
 Available API routes:
 
+- `POST /api/auth/request-code` sends a code to an active employee's MakeLifeEasy Mail inbox.
+- `POST /api/auth/verify-code` validates the code and creates a session.
+- `GET /api/me` returns the signed-in user from the session cookie.
+- `GET /api/logout` revokes the current session.
+- `GET /api/chat/messages` loads the latest 100 shared team-room messages.
+- `GET /api/chat/socket` upgrades an authenticated request to the team-room WebSocket.
 - `GET /api/conversations` lists the signed-in user's conversations.
 - `POST /api/conversations/direct` starts a direct conversation using a company email address whose user has already signed in.
 - `POST /api/conversations/group` creates a group from existing user IDs.
@@ -58,12 +68,12 @@ npx wrangler d1 migrations apply howdy-auth --remote
 npm run deploy
 ```
 
-The Worker serves the app at `https://howdy.makelifeeasy.co.in`. Before deploying, add this hostname to the Access application matching the configured issuer/audience and verify its employee allowlist and MFA policy.
+The Worker serves the app at `https://howdy.makelifeeasy.co.in`. It uses its own email-code flow; Cloudflare Access is not required.
 The deployment command builds the Vite Worker output and deploys it with Wrangler.
 
 ## Current status
 
-Cloudflare Access JWT validation, company-domain checks, and D1 email identities are implemented. The Access hostname/policy still needs account-side verification. Messaging APIs persist encrypted payloads, but the browser cannot yet create or decrypt them. End-to-end encryption, contact discovery, media sharing, and voice/video calls remain incomplete; do not use the app for private or sensitive communication.
+Email OTP sign-in uses the internal MakeLifeEasy Mail inbox and a secure Howdy session. The shared team room supports real-time text chat, but messages are visible to the server and not end-to-end encrypted. Direct messages, media sharing, and voice/video calls remain incomplete.
 
 ## Checks
 

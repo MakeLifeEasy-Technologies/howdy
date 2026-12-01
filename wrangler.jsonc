@@ -49,9 +49,10 @@
     }
   },
   "vars": {
-    "ACCESS_ISSUER": "https://wispy-resonance-7798.cloudflareaccess.com",
-    "ACCESS_AUD": "b38724ef2569bfe1f70582272f3a1795ac76b0016c28997427c0cc6a9b79738a",
     "COMPANY_EMAIL_DOMAIN": "makelifeeasy.co.in"
+  },
+  "secrets": {
+    "required": ["OTP_SECRET"]
   },
   "observability": {
     "enabled": true,
