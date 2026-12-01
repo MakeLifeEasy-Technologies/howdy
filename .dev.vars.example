@@ -1,0 +1,4 @@
+TWILIO_ACCOUNT_SID=replace-with-account-sid
+TWILIO_AUTH_TOKEN=replace-with-auth-token
+TWILIO_VERIFY_SERVICE_SID=replace-with-verify-service-sid
+PHONE_INDEX_SECRET=replace-with-a-random-secret-at-least-32-characters

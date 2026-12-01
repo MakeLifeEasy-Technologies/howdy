@@ -737,6 +737,48 @@ kbd {
   background: #fbfcfa;
 }
 
+.signout-button {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.empty-chat-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  text-align: center;
+}
+
+.empty-chat-state .brand-mark {
+  width: 52px;
+  height: 52px;
+  color: #fff;
+  background: var(--green);
+}
+
+.empty-chat-state h2 {
+  margin: 20px 0 8px;
+  color: var(--ink);
+  font-family: Manrope, sans-serif;
+  font-size: 23px;
+  letter-spacing: -.8px;
+}
+
+.empty-chat-state p {
+  max-width: 390px;
+  margin: 0;
+  color: #818a82;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
 .chat-header {
   display: flex;
   height: 76px;

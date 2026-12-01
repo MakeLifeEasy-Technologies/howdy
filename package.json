@@ -4,8 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "predev": "cf workers types",
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "cf workers types && tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
     "deploy": "cf deploy"
