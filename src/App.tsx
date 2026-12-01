@@ -1,5 +1,14 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  getCountries,
+  getCountryCallingCode,
+  isPossiblePhoneNumber,
+  isSupportedCountry,
+  parsePhoneNumber,
+  type Country,
+} from 'react-phone-number-input'
 import './App.css'
+import 'react-phone-number-input/style.css'
 
 type Message = {
   id: number
@@ -22,6 +31,19 @@ type Conversation = {
 
 type CallKind = 'video' | 'group'
 type Tab = 'chats' | 'calls' | 'contacts'
+
+const countryNames = new Intl.DisplayNames(['en'], { type: 'region' })
+const countryOptions = getCountries()
+  .map((country) => ({
+    country,
+    name: countryNames.of(country) ?? country,
+    callingCode: getCountryCallingCode(country),
+  }))
+  .sort((first, second) => {
+    if (first.country === 'IN') return -1
+    if (second.country === 'IN') return 1
+    return first.name.localeCompare(second.name)
+  })
 
 const initialConversations: Conversation[] = [
   {
@@ -137,10 +159,15 @@ function Avatar({ person, small = false }: { person: Pick<Conversation, 'initial
   return <div className={`avatar avatar-${person.color}${small ? ' avatar-small' : ''}`}>{person.initials}</div>
 }
 
+function getFlagEmoji(country: Country) {
+  return String.fromCodePoint(...country.split('').map((letter) => 127397 + letter.charCodeAt(0)))
+}
+
 function App() {
   const [verified, setVerified] = useState(false)
   const [step, setStep] = useState<'phone' | 'code'>('phone')
   const [phone, setPhone] = useState('')
+  const [country, setCountry] = useState<Country>('IN')
   const [code, setCode] = useState('')
   const [loginError, setLoginError] = useState('')
   const [activeTab, setActiveTab] = useState<Tab>('chats')
@@ -160,9 +187,13 @@ function App() {
     return conversations.filter((conversation) => conversation.name.toLowerCase().includes(term))
   }, [conversations, search])
 
+  const internationalPhone = phone
+    ? `+${getCountryCallingCode(country)}${phone.replace(/\D/g, '')}`
+    : ''
+
   function continueToCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (phone.replace(/\D/g, '').length < 8) {
+    if (!isPossiblePhoneNumber(internationalPhone)) {
       setLoginError('Enter a valid phone number to continue.')
       return
     }
@@ -170,10 +201,23 @@ function App() {
     setStep('code')
   }
 
+  function handlePhoneChange(value: string) {
+    if (value.trimStart().startsWith('+')) {
+      const parsedPhone = parsePhoneNumber(value)
+      if (parsedPhone) {
+        if (parsedPhone.country && isSupportedCountry(parsedPhone.country)) setCountry(parsedPhone.country)
+        setPhone(parsedPhone.nationalNumber)
+        return
+      }
+    }
+
+    setPhone(value.replace(/\D/g, ''))
+  }
+
   function verifyCode(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (code.replace(/\D/g, '').length !== 6) {
-      setLoginError('Enter the 6-digit demo code to continue.')
+    if (code.replace(/\D/g, '') !== '123456') {
+      setLoginError('Enter the demo code 123456 to continue.')
       return
     }
     setLoginError('')
@@ -214,6 +258,7 @@ function App() {
     setStep('phone')
     setCode('')
     setPhone('')
+    setCountry('IN')
   }
 
   if (!verified) {
@@ -240,19 +285,37 @@ function App() {
             {step === 'phone' ? (
               <>
                 <h2>Let’s get you<br />connected.</h2>
-                <p className="login-description">Enter your phone number to create your account or sign in.</p>
+                <p className="login-description">Enter a phone number to preview the demo. No SMS is sent and no account is created.</p>
                 <form onSubmit={continueToCode}>
                   <label htmlFor="phone">Phone number</label>
                   <div className="phone-input">
-                    <span className="country-code">🌐 <span>+1</span></span>
+                    <label className="country-select">
+                      <span className="country-flag" aria-hidden="true">{getFlagEmoji(country)}</span>
+                      <span className="country-dial-code">+{getCountryCallingCode(country)}</span>
+                      <span className="country-chevron" aria-hidden="true" />
+                      <select
+                        aria-label="Country calling code"
+                        value={country}
+                        onChange={(event) => {
+                          const selectedCountry = event.target.value
+                          if (isSupportedCountry(selectedCountry)) setCountry(selectedCountry)
+                        }}
+                      >
+                        {countryOptions.map((option) => (
+                          <option key={option.country} value={option.country}>
+                            {option.name} (+{option.callingCode})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <span className="input-divider" />
                     <input
                       id="phone"
                       autoComplete="tel"
                       inputMode="tel"
-                      placeholder="(555) 000-0000"
+                      placeholder="98765 43210"
                       value={phone}
-                      onChange={(event) => setPhone(event.target.value)}
+                      onChange={(event) => handlePhoneChange(event.target.value)}
                     />
                   </div>
                   {loginError && <p className="form-error" role="alert">{loginError}</p>}
@@ -263,8 +326,8 @@ function App() {
             ) : (
               <>
                 <button className="back-link" type="button" onClick={() => { setStep('phone'); setLoginError('') }}>← Edit phone number</button>
-                <h2>Check your<br />messages.</h2>
-                <p className="login-description">We sent a 6-digit code to <strong>{phone}</strong>. For this demo, use <strong>123456</strong>.</p>
+                <h2>Preview your<br />chats.</h2>
+                <p className="login-description">No SMS is sent. Enter the demo code <strong>123456</strong> to preview sample conversations for <strong>{internationalPhone}</strong>.</p>
                 <form onSubmit={verifyCode}>
                   <label htmlFor="code">Verification code</label>
                   <input

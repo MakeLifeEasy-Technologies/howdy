@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-Use any phone number with at least 8 digits, then enter the demo verification code `123456`.
+Choose a country calling code (India `+91` is selected by default), enter a possible phone number, then enter the demo verification code `123456`.
 
 ## Deploy to Cloudflare
 
