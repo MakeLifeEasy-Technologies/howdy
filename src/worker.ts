@@ -28,6 +28,18 @@ interface TeamChatMessageRow {
   createdAt: number
 }
 
+interface ProfileRow {
+  displayName: string
+  about: string
+  updatedAt: number
+}
+
+interface DirectoryProfileRow extends ProfileRow {
+  userId: string
+  email: string
+  hasProfile: number
+}
+
 type AuthenticatedUser =
   | { ok: true; user: UserRow }
   | { ok: false; response: Response }
@@ -500,6 +512,113 @@ async function listTeamChatMessages(env: WorkerEnv): Promise<Response> {
   return jsonResponse({ messages: (result.results ?? []).reverse() })
 }
 
+async function getUserProfile(env: WorkerEnv, userId: string): Promise<Response> {
+  const profile = await env.DB.prepare(
+    `SELECT display_name AS displayName, about, updated_at AS updatedAt
+     FROM user_profiles WHERE user_id = ?`,
+  )
+    .bind(userId)
+    .first<ProfileRow>()
+
+  return jsonResponse({ profile })
+}
+
+async function saveUserProfile(
+  request: Request,
+  env: WorkerEnv,
+  userId: string,
+): Promise<Response> {
+  const body = await readJson(request)
+  if (!body || typeof body.displayName !== 'string' || typeof body.about !== 'string') {
+    return errorResponse('A display name and profile description are required.', 400)
+  }
+
+  const displayName = body.displayName.trim()
+  const about = body.about.trim()
+  if (Array.from(displayName).length < 1 || Array.from(displayName).length > 50) {
+    return errorResponse('Your display name must be between 1 and 50 characters.', 400)
+  }
+  if (Array.from(about).length > 160) {
+    return errorResponse('Your profile description must be 160 characters or fewer.', 400)
+  }
+
+  const updatedAt = Math.floor(Date.now() / 1000)
+  await env.DB.prepare(
+    `INSERT INTO user_profiles (user_id, display_name, about, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       display_name = excluded.display_name,
+       about = excluded.about,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(userId, displayName, about, updatedAt)
+    .run()
+
+  return jsonResponse({ profile: { displayName, about, updatedAt } })
+}
+
+async function listUserProfiles(
+  request: Request,
+  env: WorkerEnv,
+  userId: string,
+): Promise<Response> {
+  const query = new URL(request.url).searchParams.get('q')?.trim() ?? ''
+  if (Array.from(query).length > 80) {
+    return errorResponse('Search text must be 80 characters or fewer.', 400)
+  }
+
+  const activeEmployees = await env.MAIL_DB.prepare(
+    `SELECT DISTINCT lower(company_mailboxes.address) AS email
+     FROM company_mailboxes
+     JOIN users ON users.id = company_mailboxes.user_id
+     WHERE users.is_active = 1 AND users.email_verified_at IS NOT NULL`,
+  ).all<{ email: string }>()
+  const activeEmails = (activeEmployees.results ?? []).map(({ email }) => email)
+  if (activeEmails.length === 0) return jsonResponse({ profiles: [] })
+
+  const result = await env.DB.prepare(
+    `SELECT
+       users.id AS userId,
+       lower(users.email) AS email,
+       COALESCE(profiles.display_name, substr(users.email, 1, instr(users.email, '@') - 1))
+         AS displayName,
+       COALESCE(profiles.about, '') AS about,
+       COALESCE(profiles.updated_at, 0) AS updatedAt,
+       CASE WHEN profiles.user_id IS NULL THEN 0 ELSE 1 END AS hasProfile
+     FROM users
+     LEFT JOIN user_profiles profiles ON profiles.user_id = users.id
+     WHERE users.email IS NOT NULL`,
+  ).all<DirectoryProfileRow>()
+  const accounts = new Map((result.results ?? []).map((profile) => [profile.email, profile]))
+  const search = query.toLowerCase()
+  const profiles = activeEmails
+    .map((email) => {
+      const account = accounts.get(email)
+      return {
+        userId: account?.userId ?? '',
+        email,
+        displayName: account?.displayName ?? email.slice(0, email.indexOf('@')),
+        about: account?.about ?? '',
+        updatedAt: account?.updatedAt ?? 0,
+        hasProfile: account?.hasProfile === 1,
+        isRegistered: Boolean(account),
+      }
+    })
+    .filter((profile) =>
+      profile.userId !== userId &&
+      (
+        !search ||
+        profile.email.includes(search) ||
+        profile.displayName.toLowerCase().includes(search) ||
+        profile.about.toLowerCase().includes(search)
+      ),
+    )
+    .sort((first, second) => first.displayName.localeCompare(second.displayName))
+    .slice(0, 100)
+
+  return jsonResponse({ profiles })
+}
+
 function connectToTeamChat(
   request: Request,
   env: WorkerEnv,
@@ -540,6 +659,20 @@ export default {
       const auth = await findCurrentUser(request, env)
       if (!auth.ok) return auth.response
       return jsonResponse({ user: auth.user })
+    }
+    if (url.pathname === '/api/profile' || url.pathname === '/api/profiles') {
+      const auth = await findCurrentUser(request, env)
+      if (!auth.ok) return auth.response
+      if (url.pathname === '/api/profile' && request.method === 'GET') {
+        return getUserProfile(env, auth.user.id)
+      }
+      if (url.pathname === '/api/profile' && request.method === 'PUT') {
+        return saveUserProfile(request, env, auth.user.id)
+      }
+      if (url.pathname === '/api/profiles' && request.method === 'GET') {
+        return listUserProfiles(request, env, auth.user.id)
+      }
+      return errorResponse('Method not allowed.', 405)
     }
     if (url.pathname === '/api/logout' && request.method === 'GET') {
       const token = getCookie(request, SESSION_COOKIE)

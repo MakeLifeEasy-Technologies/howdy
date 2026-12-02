@@ -453,6 +453,27 @@
   border-radius: 11px;
 }
 
+.profile-button {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 9px;
+  font-size: 10px;
+}
+
+.profile-initials {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 8px;
+  color: #40755c;
+  background: #dcefe1;
+  font-size: 8px;
+  font-weight: 700;
+}
+
 .profile-menu {
   padding: 0 !important;
   border: 0 !important;
@@ -589,6 +610,26 @@ kbd {
   padding: 18px 12px;
 }
 
+.profile-setup-hint {
+  display: flex;
+  width: calc(100% - 24px);
+  justify-content: space-between;
+  margin: 0 12px 20px;
+  padding: 11px 12px;
+  border: 1px solid #dcebe0;
+  border-radius: 8px;
+  color: #3d7050;
+  background: #f0f7f1;
+  cursor: pointer;
+  font-size: 11px;
+  text-align: left;
+}
+
+.profile-setup-hint span {
+  font-size: 15px;
+  line-height: 12px;
+}
+
 .list-heading {
   display: flex;
   justify-content: space-between;
@@ -623,6 +664,71 @@ kbd {
 .conversation-row:hover,
 .conversation-row.selected {
   background: #f3f7f3;
+}
+
+.people-directory {
+  margin-top: 21px;
+  padding-top: 17px;
+  border-top: 1px solid #eef1ed;
+}
+
+.people-directory .list-heading {
+  padding-bottom: 8px;
+}
+
+.people-search {
+  width: calc(100% - 24px);
+  height: 36px;
+  margin: 0 12px 8px;
+  padding: 0 10px;
+  border: 1px solid #eef0ed;
+  border-radius: 7px;
+  outline: 0;
+  color: #39433c;
+  background: #f8f9f7;
+  font-size: 11px;
+}
+
+.people-search:focus {
+  border-color: #9abca2;
+  outline: 2px solid #e5f1e7;
+}
+
+.person-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.person-row:hover {
+  background: #f3f7f3;
+}
+
+.person-row .avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  font-size: 10px;
+}
+
+.directory-empty,
+.directory-error {
+  margin: 9px 12px;
+  color: #939b94;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.directory-error {
+  color: #b44646;
 }
 
 .avatar-wrap {
@@ -1091,6 +1197,112 @@ kbd {
   text-align: center;
 }
 
+.profile-modal {
+  position: relative;
+  width: min(420px, 100%);
+  padding: 38px;
+  border: 1px solid rgba(255,255,255,.6);
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 24px 80px rgba(19, 38, 25, .2);
+}
+
+.profile-modal h2 {
+  margin: 16px 0 6px;
+  color: var(--ink);
+  font-family: Manrope, sans-serif;
+  font-size: 22px;
+  letter-spacing: -.7px;
+}
+
+.profile-modal > p {
+  margin: 0;
+  color: #849087;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.profile-modal-avatar {
+  width: 54px;
+  height: 54px;
+  border-radius: 18px;
+  font-size: 15px;
+}
+
+.profile-form {
+  display: flex;
+  flex-direction: column;
+  margin-top: 24px;
+}
+
+.profile-form label {
+  margin: 0 0 7px;
+  color: #48534b;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.profile-form input,
+.profile-form textarea {
+  width: 100%;
+  margin: 0 0 17px;
+  padding: 11px 12px;
+  border: 1px solid #e0e5df;
+  border-radius: 8px;
+  outline: 0;
+  color: var(--ink);
+  background: white;
+  font: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+
+.profile-form input:focus,
+.profile-form textarea:focus {
+  border-color: #80ae91;
+  outline: 3px solid #e4f2e9;
+}
+
+.profile-character-count {
+  align-self: flex-end;
+  margin: -12px 0 1px;
+  color: #9aa19b;
+  font-size: 9px;
+}
+
+.profile-form .primary-button {
+  margin-top: 17px;
+}
+
+.profile-view {
+  text-align: center;
+}
+
+.profile-view .profile-modal-avatar {
+  margin: 0 auto;
+}
+
+.profile-view .profile-email {
+  margin-bottom: 18px;
+  color: #8a938c;
+  font-size: 11px;
+}
+
+.profile-view .profile-about {
+  padding: 14px;
+  border-radius: 8px;
+  color: #657168;
+  background: #f5f8f4;
+  text-align: left;
+}
+
+.profile-pending {
+  display: inline-block;
+  margin-top: 15px;
+  color: #9aa19b;
+  font-size: 10px;
+}
+
 .modal-close {
   position: absolute;
   top: 16px;
@@ -1202,6 +1414,17 @@ kbd {
 
   .chat-header {
     padding: 0 20px;
+  }
+
+  .profile-button > span:last-child {
+    display: none;
+  }
+
+  .profile-button {
+    width: 36px;
+    height: 36px;
+    justify-content: center;
+    padding: 0;
   }
 
   .composer {

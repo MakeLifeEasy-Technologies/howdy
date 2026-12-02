@@ -2,6 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import './App.css'
 
 type User = { id: string; email: string }
+type Profile = { displayName: string; about: string; updatedAt: number }
+type DirectoryProfile = Profile & {
+  userId: string
+  email: string
+  hasProfile: boolean
+  isRegistered: boolean
+}
 type ChatMessage = {
   id: string
   userId: string
@@ -69,6 +76,69 @@ function getUser(body: unknown): User | null {
   return { id: body.user.id, email: body.user.email }
 }
 
+function getProfile(body: unknown): Profile | null {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('profile' in body) ||
+    typeof body.profile !== 'object' ||
+    body.profile === null ||
+    !('displayName' in body.profile) ||
+    typeof body.profile.displayName !== 'string' ||
+    !('about' in body.profile) ||
+    typeof body.profile.about !== 'string' ||
+    !('updatedAt' in body.profile) ||
+    typeof body.profile.updatedAt !== 'number'
+  ) {
+    return null
+  }
+  return {
+    displayName: body.profile.displayName,
+    about: body.profile.about,
+    updatedAt: body.profile.updatedAt,
+  }
+}
+
+function getDirectoryProfiles(body: unknown): DirectoryProfile[] {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('profiles' in body) ||
+    !Array.isArray(body.profiles)
+  ) {
+    return []
+  }
+  return body.profiles.filter(
+    (profile): profile is DirectoryProfile =>
+      typeof profile === 'object' &&
+      profile !== null &&
+      'userId' in profile &&
+      typeof profile.userId === 'string' &&
+      'email' in profile &&
+      typeof profile.email === 'string' &&
+      'displayName' in profile &&
+      typeof profile.displayName === 'string' &&
+      'about' in profile &&
+      typeof profile.about === 'string' &&
+      'updatedAt' in profile &&
+      typeof profile.updatedAt === 'number' &&
+      'hasProfile' in profile &&
+      typeof profile.hasProfile === 'boolean' &&
+      'isRegistered' in profile &&
+      typeof profile.isRegistered === 'boolean',
+  )
+}
+
+function initials(name: string): string {
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0] ?? '')
+    .join('')
+    .toUpperCase()
+}
+
 function isChatMessage(value: unknown): value is ChatMessage {
   return (
     typeof value === 'object' &&
@@ -122,6 +192,18 @@ function App() {
   const [loginCode, setLoginCode] = useState('')
   const [codeSent, setCodeSent] = useState(false)
   const [authBusy, setAuthBusy] = useState(false)
+  const [profile, setProfile] = useState<Profile | null>(null)
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false)
+  const [profileDraftName, setProfileDraftName] = useState('')
+  const [profileDraftAbout, setProfileDraftAbout] = useState('')
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [profileError, setProfileError] = useState('')
+  const [directory, setDirectory] = useState<DirectoryProfile[]>([])
+  const [directoryError, setDirectoryError] = useState('')
+  const [peopleSearch, setPeopleSearch] = useState('')
+  const [loadedDirectorySearch, setLoadedDirectorySearch] = useState<string | null>(null)
+  const [selectedProfile, setSelectedProfile] = useState<DirectoryProfile | null>(null)
+  const [mobileListOpen, setMobileListOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [socketState, setSocketState] = useState<SocketState>('connecting')
@@ -154,6 +236,64 @@ function App() {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    if (!user) return
+    let active = true
+
+    void fetch('/api/profile', { credentials: 'same-origin' })
+      .then(async (response) => {
+        if (!active) return
+        if (!response.ok) {
+          setProfileError(await getApiError(response, 'Unable to load your profile.'))
+          return
+        }
+        const nextProfile = getProfile(await response.json())
+        setProfile(nextProfile)
+      })
+      .catch(() => {
+        if (active) setProfileError('Unable to load your profile.')
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!user) return
+    let active = true
+    const search = peopleSearch
+    const timer = window.setTimeout(() => {
+      void fetch(`/api/profiles?q=${encodeURIComponent(search)}`, {
+        credentials: 'same-origin',
+      })
+        .then(async (response) => {
+          if (!active) return
+          if (!response.ok) {
+            setDirectoryError(await getApiError(response, 'Unable to load people.'))
+            setLoadedDirectorySearch(search)
+            return
+          }
+          setDirectory(getDirectoryProfiles(await response.json()))
+          setDirectoryError('')
+          setLoadedDirectorySearch(search)
+        })
+        .catch(() => {
+          if (active) {
+            setDirectoryError('Unable to load people.')
+            setLoadedDirectorySearch(search)
+          }
+        })
+    }, 200)
+
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [user, peopleSearch])
+
+  const directoryLoading = loadedDirectorySearch !== peopleSearch
 
   useEffect(() => {
     if (!user) return
@@ -232,6 +372,48 @@ function App() {
 
   function signOut() {
     window.location.assign('/api/logout')
+  }
+
+  function openProfileEditor() {
+    setProfileDraftName(profile?.displayName ?? user?.email.split('@')[0] ?? '')
+    setProfileDraftAbout(profile?.about ?? '')
+    setProfileError('')
+    setProfileDialogOpen(true)
+  }
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!user) return
+
+    setProfileError('')
+    setProfileBusy(true)
+    try {
+      const response = await fetch('/api/profile', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          displayName: profileDraftName,
+          about: profileDraftAbout,
+        }),
+      })
+      if (!response.ok) {
+        setProfileError(await getApiError(response, 'Unable to save your profile.'))
+        return
+      }
+
+      const savedProfile = getProfile(await response.json())
+      if (!savedProfile) {
+        setProfileError('The profile service returned an invalid response.')
+        return
+      }
+      setProfile(savedProfile)
+      setProfileDialogOpen(false)
+    } catch {
+      setProfileError('Unable to save your profile.')
+    } finally {
+      setProfileBusy(false)
+    }
   }
 
   async function sendLoginCode(email: string) {
@@ -324,30 +506,92 @@ function App() {
 
   if (user) {
     return (
-      <main className="messenger">
+      <main className={`messenger${mobileListOpen ? ' mobile-list-open' : ''}`}>
         <aside className="sidebar">
           <header className="sidebar-header">
             <a className="brand" href="#home">
               <span className="brand-mark"><Icon name="chat" size={22} /></span>
               howdy
             </a>
+            <button
+              className="icon-button profile-button"
+              type="button"
+              aria-label="Edit your profile"
+              onClick={openProfileEditor}
+            >
+              <span className="profile-initials">
+                {initials(profile?.displayName ?? user.email.split('@')[0])}
+              </span>
+              <span>Profile</span>
+            </button>
             <button className="icon-button signout-button" type="button" onClick={signOut}>
               <Icon name="logout" size={17} />
               <span>Sign out</span>
             </button>
           </header>
           <div className="sidebar-title-row">
-            <div><span className="eyebrow">{user.email}</span><h1>Messages</h1></div>
+            <div>
+              <span className="eyebrow">{profile?.displayName ?? user.email}</span>
+              <h1>Messages</h1>
+            </div>
           </div>
           <div className="conversation-list">
-            <div className="list-heading">CHAT ROOM <span>1</span></div>
-            <button className="conversation-row selected" type="button">
+            {!profile && (
+              <button className="profile-setup-hint" type="button" onClick={openProfileEditor}>
+                Set up your profile <span>→</span>
+              </button>
+            )}
+            <div className="list-heading">TEAM <span>1</span></div>
+            <button
+              className="conversation-row selected"
+              type="button"
+              onClick={() => setMobileListOpen(false)}
+            >
               <span className="avatar avatar-mint">HQ</span>
               <span className="conversation-copy">
                 <span className="conversation-name">Company team</span>
                 <span className="conversation-preview">Shared with active employees</span>
               </span>
             </button>
+            <div className="people-directory">
+              <div className="list-heading">PEOPLE <span>{directory.length}</span></div>
+              <input
+                className="people-search"
+                aria-label="Search people"
+                placeholder="Find a coworker"
+                value={peopleSearch}
+                onChange={(event) => {
+                  setDirectoryError('')
+                  setPeopleSearch(event.target.value)
+                }}
+                maxLength={80}
+              />
+              {directoryError && <p className="directory-error" role="alert">{directoryError}</p>}
+              {directoryLoading && <p className="directory-empty">Loading people…</p>}
+              {!directoryLoading && !directoryError && directory.length === 0 && (
+                <p className="directory-empty">
+                  {peopleSearch ? 'No people match that search.' : 'No other profiles yet.'}
+                </p>
+              )}
+              {directory.map((person) => (
+                <button
+                  className="person-row"
+                  key={person.userId}
+                  type="button"
+                  onClick={() => setSelectedProfile(person)}
+                >
+                  <span className="avatar avatar-mint">{initials(person.displayName)}</span>
+                  <span className="conversation-copy">
+                    <span className="conversation-name">{person.displayName}</span>
+                    <span className="conversation-preview">
+                      {!person.isRegistered
+                        ? 'Not on Howdy yet'
+                        : person.about || person.email}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
           <footer className="sidebar-footer">
             <div className="encryption-icon">✳</div>
@@ -356,6 +600,14 @@ function App() {
         </aside>
         <section className="chat-panel">
           <header className="chat-header">
+            <button
+              className="mobile-back"
+              type="button"
+              aria-label="Open people and chats"
+              onClick={() => setMobileListOpen(true)}
+            >
+              ‹
+            </button>
             <div className="chat-person">
               <span className="avatar avatar-mint">HQ</span>
               <div>
@@ -408,6 +660,88 @@ function App() {
           </form>
           <p className="composer-hint">Shared team room <span>·</span> Not end-to-end encrypted</p>
         </section>
+        {profileDialogOpen && (
+          <div className="modal-backdrop" role="presentation">
+            <section className="profile-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+              <button
+                className="icon-button modal-close"
+                type="button"
+                aria-label="Close profile editor"
+                onClick={() => setProfileDialogOpen(false)}
+              >
+                ×
+              </button>
+              <span className="avatar avatar-mint profile-modal-avatar">
+                {initials(profile?.displayName ?? user.email)}
+              </span>
+              <h2 id="profile-title">{profile ? 'Edit your profile' : 'Set up your profile'}</h2>
+              <p>Your profile is visible to signed-in Howdy employees.</p>
+              {profileError && <p className="form-error" role="alert">{profileError}</p>}
+              <form className="profile-form" onSubmit={saveProfile}>
+                <label htmlFor="profile-name">Display name</label>
+                <input
+                  id="profile-name"
+                  value={profileDraftName}
+                  onChange={(event) => setProfileDraftName(event.target.value)}
+                  minLength={1}
+                  maxLength={50}
+                  required
+                  disabled={profileBusy}
+                />
+                <label htmlFor="profile-about">About</label>
+                <textarea
+                  id="profile-about"
+                  value={profileDraftAbout}
+                  onChange={(event) => setProfileDraftAbout(event.target.value)}
+                  maxLength={160}
+                  rows={3}
+                  placeholder="A short introduction"
+                  disabled={profileBusy}
+                />
+                <span className="profile-character-count">{profileDraftAbout.length}/160</span>
+                <button className="primary-button" type="submit" disabled={profileBusy}>
+                  {profileBusy ? 'Saving…' : 'Save profile'}
+                  <Icon name="arrow" size={18} />
+                </button>
+              </form>
+            </section>
+          </div>
+        )}
+        {selectedProfile && (
+          <div className="modal-backdrop" role="presentation" onClick={() => setSelectedProfile(null)}>
+            <section
+              className="profile-modal profile-view"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="person-profile-title"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <button
+                className="icon-button modal-close"
+                type="button"
+                aria-label="Close profile"
+                onClick={() => setSelectedProfile(null)}
+              >
+                ×
+              </button>
+              <span className="avatar avatar-mint profile-modal-avatar">
+                {initials(selectedProfile.displayName)}
+              </span>
+              <h2 id="person-profile-title">{selectedProfile.displayName}</h2>
+              <p className="profile-email">{selectedProfile.email}</p>
+              {selectedProfile.isRegistered ? (
+                <p className="profile-about">
+                  {selectedProfile.about || 'This person has not added an introduction yet.'}
+                </p>
+              ) : (
+                <p className="profile-about">This employee has not signed in to Howdy yet.</p>
+              )}
+              {selectedProfile.isRegistered && !selectedProfile.hasProfile && (
+                <span className="profile-pending">Profile not set up yet</span>
+              )}
+            </section>
+          </div>
+        )}
       </main>
     )
   }
