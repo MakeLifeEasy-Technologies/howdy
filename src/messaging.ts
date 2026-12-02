@@ -1,6 +1,15 @@
 import { errorResponse, jsonResponse, readJson } from './api-utils'
+import {
+  base64UrlToBytes,
+  bytesToBase64Url,
+  decryptKeyEscrow,
+  encryptKeyEscrow,
+} from './key-escrow'
 
-type MessagingEnv = Pick<Env, 'DB' | 'COMPANY_EMAIL_DOMAIN' | 'CHAT_ROOMS'>
+type MessagingEnv = Pick<
+  Env,
+  'DB' | 'COMPANY_EMAIL_DOMAIN' | 'CHAT_ROOMS' | 'MESSAGE_KEY_ESCROW_SECRET'
+>
 
 interface UserRow {
   id: string
@@ -11,6 +20,7 @@ interface DeviceRow {
   user_id: string
   identity_public_key: string
   signing_public_key: string
+  revoked_at: number | null
   created_at: number
   last_seen_at: number
 }
@@ -41,6 +51,15 @@ interface MessageRow {
 }
 
 interface KeyBackupRow {
+  protocol_version: number
+  identity_public_key: string
+  salt: string
+  iv: string
+  ciphertext: string
+  created_at: number
+}
+
+interface KeyEscrowRow {
   protocol_version: number
   identity_public_key: string
   salt: string
@@ -251,23 +270,12 @@ async function registerDevice(
     return errorResponse('A device ID and valid public keys are required.', 400)
   }
 
-  const keyBackup = await env.DB.prepare(
-    'SELECT identity_public_key FROM user_key_backups WHERE user_id = ?',
-  )
-    .bind(userId)
-    .first<{ identity_public_key: string }>()
-  if (!keyBackup) {
-    return errorResponse('Set up your recovery phrase before registering this device.', 428)
-  }
-  if (keyBackup.identity_public_key !== identityPublicKey) {
-    return errorResponse('This device does not match your account encryption key.', 409)
-  }
-
   const existing = await env.DB.prepare(
-    'SELECT id, user_id, identity_public_key, signing_public_key FROM devices WHERE id = ?',
+    `SELECT id, user_id, identity_public_key, signing_public_key, revoked_at
+     FROM devices WHERE id = ?`,
   )
     .bind(id)
-    .first<Pick<DeviceRow, 'id' | 'user_id' | 'identity_public_key' | 'signing_public_key'>>()
+    .first<Pick<DeviceRow, 'id' | 'user_id' | 'identity_public_key' | 'signing_public_key' | 'revoked_at'>>()
   if (existing) {
     if (
       existing.user_id !== userId ||
@@ -276,7 +284,28 @@ async function registerDevice(
     ) {
       return errorResponse('That device ID is already registered.', 409)
     }
+    if (existing.revoked_at !== null) {
+      return errorResponse('This device was revoked. Set up a new device to continue.', 409)
+    }
+    await env.DB.prepare('UPDATE devices SET last_seen_at = ? WHERE id = ?')
+      .bind(Math.floor(Date.now() / 1000), id)
+      .run()
     return jsonResponse({ device: { id }, existing: true })
+  }
+
+  const [keyBackup, keyEscrow] = await Promise.all([
+    env.DB.prepare('SELECT identity_public_key FROM user_key_backups WHERE user_id = ?')
+      .bind(userId)
+      .first<{ identity_public_key: string }>(),
+    env.DB.prepare('SELECT identity_public_key FROM user_key_escrows WHERE user_id = ?')
+      .bind(userId)
+      .first<{ identity_public_key: string }>(),
+  ])
+  if (
+    keyBackup?.identity_public_key !== identityPublicKey &&
+    keyEscrow?.identity_public_key !== identityPublicKey
+  ) {
+    return errorResponse('Set up or restore this account’s encryption keys first.', 428)
   }
 
   const now = Math.floor(Date.now() / 1000)
@@ -312,7 +341,87 @@ async function getKeyBackup(env: MessagingEnv, userId: string): Promise<Response
   return jsonResponse({ backup: backup ? formatKeyBackup(backup) : null })
 }
 
-async function saveKeyBackup(
+function bytesEqual(first: Uint8Array, second: Uint8Array): boolean {
+  if (first.length !== second.length) return false
+  let difference = 0
+  for (let index = 0; index < first.length; index += 1) {
+    difference |= first[index] ^ second[index]
+  }
+  return difference === 0
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(bytes.byteLength)
+  new Uint8Array(buffer).set(bytes)
+  return buffer
+}
+
+async function validateIdentityKeyPair(
+  identityPublicKey: string,
+  privateKeyBytes: Uint8Array,
+): Promise<boolean> {
+  try {
+    const [publicKey, privateKey] = await Promise.all([
+      crypto.subtle.importKey(
+        'spki',
+        toArrayBuffer(base64UrlToBytes(identityPublicKey)),
+        { name: 'RSA-OAEP', hash: 'SHA-256' },
+        false,
+        ['encrypt'],
+      ),
+      crypto.subtle.importKey(
+        'pkcs8',
+        toArrayBuffer(privateKeyBytes),
+        { name: 'RSA-OAEP', hash: 'SHA-256' },
+        false,
+        ['decrypt'],
+      ),
+    ])
+    const challenge = crypto.getRandomValues(new Uint8Array(32))
+    const wrapped = await crypto.subtle.encrypt(
+      { name: 'RSA-OAEP' },
+      publicKey,
+      toArrayBuffer(challenge),
+    )
+    const unwrapped = new Uint8Array(
+      await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privateKey, wrapped),
+    )
+    return bytesEqual(challenge, unwrapped)
+  } catch {
+    return false
+  }
+}
+
+async function getKeyEscrow(env: MessagingEnv, userId: string): Promise<Response> {
+  const escrow = await env.DB.prepare(
+    `SELECT protocol_version, identity_public_key, salt, iv, ciphertext, created_at
+     FROM user_key_escrows WHERE user_id = ?`,
+  )
+    .bind(userId)
+    .first<KeyEscrowRow>()
+  if (!escrow) return jsonResponse({ escrow: null })
+
+  const identityPrivateKey = await decryptKeyEscrow(
+    env.MESSAGE_KEY_ESCROW_SECRET,
+    userId,
+    {
+      identityPublicKey: escrow.identity_public_key,
+      salt: escrow.salt,
+      iv: escrow.iv,
+      ciphertext: escrow.ciphertext,
+    },
+  )
+  return jsonResponse({
+    escrow: {
+      protocolVersion: escrow.protocol_version,
+      identityPublicKey: escrow.identity_public_key,
+      identityPrivateKey: bytesToBase64Url(identityPrivateKey),
+      createdAt: escrow.created_at,
+    },
+  })
+}
+
+async function saveKeyEscrow(
   request: Request,
   env: MessagingEnv,
   userId: string,
@@ -320,42 +429,86 @@ async function saveKeyBackup(
   const body = await readJson(request, MAX_KEY_BACKUP_BYTES)
   if (
     !body ||
-    body.protocolVersion !== 1 ||
     !isBase64Url(body.identityPublicKey, 4096) ||
-    !isBase64Url(body.salt, 64) ||
-    !isBase64Url(body.iv, 32) ||
-    !isBase64Url(body.ciphertext, 8192)
+    !isBase64Url(body.identityPrivateKey, 8192)
   ) {
-    return errorResponse('The encrypted account-key backup is invalid.', 400)
+    return errorResponse('The encrypted account-key setup is invalid.', 400)
   }
 
+  const privateKeyBytes = base64UrlToBytes(body.identityPrivateKey)
+  if (!(await validateIdentityKeyPair(body.identityPublicKey, privateKeyBytes))) {
+    return errorResponse('The account encryption keys do not match.', 400)
+  }
+
+  const encrypted = await encryptKeyEscrow(
+    env.MESSAGE_KEY_ESCROW_SECRET,
+    userId,
+    body.identityPublicKey,
+    privateKeyBytes,
+  )
   const createdAt = Math.floor(Date.now() / 1000)
   await env.DB.prepare(
-    `INSERT INTO user_key_backups
+    `INSERT INTO user_key_escrows
       (user_id, protocol_version, identity_public_key, salt, iv, ciphertext, created_at)
      VALUES (?, 1, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO NOTHING`,
   )
-    .bind(userId, body.identityPublicKey, body.salt, body.iv, body.ciphertext, createdAt)
+    .bind(
+      userId,
+      encrypted.identityPublicKey,
+      encrypted.salt,
+      encrypted.iv,
+      encrypted.ciphertext,
+      createdAt,
+    )
     .run()
 
-  const backup = await env.DB.prepare(
+  const stored = await env.DB.prepare(
     `SELECT protocol_version, identity_public_key, salt, iv, ciphertext, created_at
-     FROM user_key_backups WHERE user_id = ?`,
+     FROM user_key_escrows WHERE user_id = ?`,
   )
     .bind(userId)
-    .first<KeyBackupRow>()
-  if (
-    !backup ||
-    backup.identity_public_key !== body.identityPublicKey ||
-    backup.salt !== body.salt ||
-    backup.iv !== body.iv ||
-    backup.ciphertext !== body.ciphertext
-  ) {
-    return errorResponse('An account key backup already exists and cannot be replaced.', 409)
+    .first<KeyEscrowRow>()
+  if (!stored || stored.identity_public_key !== body.identityPublicKey) {
+    return errorResponse('An account encryption key already exists.', 409)
   }
 
-  return jsonResponse({ backup: formatKeyBackup(backup) }, 201)
+  const storedPrivateKey = await decryptKeyEscrow(
+    env.MESSAGE_KEY_ESCROW_SECRET,
+    userId,
+    {
+      identityPublicKey: stored.identity_public_key,
+      salt: stored.salt,
+      iv: stored.iv,
+      ciphertext: stored.ciphertext,
+    },
+  )
+  if (!bytesEqual(storedPrivateKey, privateKeyBytes)) {
+    return errorResponse('An account encryption key already exists.', 409)
+  }
+
+  return jsonResponse({ escrow: { identityPublicKey: stored.identity_public_key } }, 201)
+}
+
+async function resetEncryption(
+  request: Request,
+  env: MessagingEnv,
+  userId: string,
+): Promise<Response> {
+  const body = await readJson(request)
+  if (body?.confirm !== true) {
+    return errorResponse('Confirm the encryption reset to continue.', 400)
+  }
+
+  const resetAt = Math.floor(Date.now() / 1000)
+  await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE devices SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL',
+    ).bind(resetAt, userId),
+    env.DB.prepare('DELETE FROM user_key_backups WHERE user_id = ?').bind(userId),
+    env.DB.prepare('DELETE FROM user_key_escrows WHERE user_id = ?').bind(userId),
+  ])
+  return jsonResponse({ reset: true })
 }
 
 async function listDevices(env: MessagingEnv, userId: string): Promise<Response> {
@@ -657,8 +810,14 @@ export async function handleMessagingRequest(
   if (url.pathname === '/api/key-backup' && request.method === 'GET') {
     return getKeyBackup(env, userId)
   }
-  if (url.pathname === '/api/key-backup' && request.method === 'POST') {
-    return saveKeyBackup(request, env, userId)
+  if (url.pathname === '/api/key-escrow' && request.method === 'GET') {
+    return getKeyEscrow(env, userId)
+  }
+  if (url.pathname === '/api/key-escrow' && request.method === 'POST') {
+    return saveKeyEscrow(request, env, userId)
+  }
+  if (url.pathname === '/api/encryption/reset' && request.method === 'POST') {
+    return resetEncryption(request, env, userId)
   }
   if (url.pathname === '/api/conversations' && request.method === 'GET') {
     return listConversations(env, userId)

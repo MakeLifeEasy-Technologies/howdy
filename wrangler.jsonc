@@ -52,7 +52,7 @@
     "COMPANY_EMAIL_DOMAIN": "makelifeeasy.co.in"
   },
   "secrets": {
-    "required": ["OTP_SECRET"]
+    "required": ["OTP_SECRET", "MESSAGE_KEY_ESCROW_SECRET"]
   },
   "observability": {
     "enabled": true,

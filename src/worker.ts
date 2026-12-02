@@ -710,6 +710,8 @@ export default {
     }
     if (
       url.pathname === '/api/key-backup' ||
+      url.pathname === '/api/key-escrow' ||
+      url.pathname === '/api/encryption/reset' ||
       url.pathname.startsWith('/api/conversations') ||
       url.pathname.startsWith('/api/devices')
     ) {

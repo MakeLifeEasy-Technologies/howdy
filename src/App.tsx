@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
-  createNewKeySetup,
+  createManagedKeySetup,
+  deleteSavedDeviceKeys,
   decryptDirectMessage,
   encryptDirectMessage,
   getSavedDeviceKeys,
-  restoreDeviceKeys,
+  restoreManagedDeviceKeys,
   saveDeviceKeys,
   type DeviceKeys,
   type EncryptedDirectMessage,
-  type KeyBackup,
-  type NewKeySetup,
+  type ManagedKeySetup,
   type RecipientDevice,
 } from './e2ee'
 import './App.css'
@@ -45,7 +45,20 @@ type ChatMessage = {
   createdAt: number
 }
 type SocketState = 'connecting' | 'connected' | 'disconnected'
-type CryptoSetupState = 'loading' | 'create' | 'restore' | 'ready' | 'error'
+type CryptoSetupState = 'loading' | 'legacy' | 'ready' | 'error'
+type LegacyKeyBackup = {
+  protocolVersion: 1
+  identityPublicKey: string
+  salt: string
+  iv: string
+  ciphertext: string
+  createdAt?: number
+}
+type ManagedKeyEscrow = {
+  protocolVersion: 1
+  identityPublicKey: string
+  identityPrivateKey: string
+}
 
 function Icon({ name, size = 20 }: { name: 'chat' | 'arrow' | 'logout'; size?: number }) {
   const paths = {
@@ -160,7 +173,7 @@ function getDirectoryProfiles(body: unknown): DirectoryProfile[] {
   )
 }
 
-function getKeyBackup(body: unknown): KeyBackup | null | undefined {
+function getKeyBackup(body: unknown): LegacyKeyBackup | null | undefined {
   if (
     typeof body !== 'object' ||
     body === null ||
@@ -194,6 +207,28 @@ function getKeyBackup(body: unknown): KeyBackup | null | undefined {
     ...('createdAt' in body.backup && typeof body.backup.createdAt === 'number'
       ? { createdAt: body.backup.createdAt }
       : {}),
+  }
+}
+
+function getManagedKeyEscrow(body: unknown): ManagedKeyEscrow | null | undefined {
+  if (typeof body !== 'object' || body === null || !('escrow' in body)) return undefined
+  if (body.escrow === null) return null
+  if (
+    typeof body.escrow !== 'object' ||
+    body.escrow === null ||
+    !('protocolVersion' in body.escrow) ||
+    body.escrow.protocolVersion !== 1 ||
+    !('identityPublicKey' in body.escrow) ||
+    typeof body.escrow.identityPublicKey !== 'string' ||
+    !('identityPrivateKey' in body.escrow) ||
+    typeof body.escrow.identityPrivateKey !== 'string'
+  ) {
+    return undefined
+  }
+  return {
+    protocolVersion: 1,
+    identityPublicKey: body.escrow.identityPublicKey,
+    identityPrivateKey: body.escrow.identityPrivateKey,
   }
 }
 
@@ -301,6 +336,15 @@ function getEncryptedMessages(body: unknown): EncryptedDirectMessage[] {
   )
 }
 
+class DeviceRegistrationError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
+
 async function loadDecryptedMessages(
   conversationId: string,
   deviceKeys: DeviceKeys,
@@ -345,7 +389,29 @@ async function registerDeviceKeys(deviceKeys: DeviceKeys): Promise<void> {
     }),
   })
   if (!response.ok) {
-    throw new Error(await getApiError(response, 'Unable to register this encrypted device.'))
+    throw new DeviceRegistrationError(
+      await getApiError(response, 'Unable to register this encrypted device.'),
+      response.status,
+    )
+  }
+}
+
+async function saveManagedKeyEscrow(setup: ManagedKeySetup): Promise<void> {
+  const response = await fetch('/api/key-escrow', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      identityPublicKey: setup.deviceKeys.identityPublicKey,
+      identityPrivateKey: setup.identityPrivateKey,
+    }),
+  })
+  if (!response.ok) {
+    throw new Error(await getApiError(response, 'Unable to save automatic key recovery.'))
+  }
+  const escrow = getManagedKeyEscrow(await response.json())
+  if (!escrow || escrow.identityPublicKey !== setup.deviceKeys.identityPublicKey) {
+    throw new Error('The key service returned an invalid escrow record.')
   }
 }
 
@@ -429,11 +495,10 @@ function App() {
   const [authBusy, setAuthBusy] = useState(false)
   const [cryptoSetupState, setCryptoSetupState] = useState<CryptoSetupState>('loading')
   const [deviceKeys, setDeviceKeys] = useState<DeviceKeys | null>(null)
-  const [pendingKeySetup, setPendingKeySetup] = useState<NewKeySetup | null>(null)
-  const [remoteKeyBackup, setRemoteKeyBackup] = useState<KeyBackup | null>(null)
-  const [recoveryPhrase, setRecoveryPhrase] = useState('')
+  const [remoteKeyBackup, setRemoteKeyBackup] = useState<LegacyKeyBackup | null>(null)
   const [cryptoBusy, setCryptoBusy] = useState(false)
   const [cryptoError, setCryptoError] = useState('')
+  const [resetAcknowledged, setResetAcknowledged] = useState(false)
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [directMessages, setDirectMessages] = useState<DirectChatMessage[]>([])
@@ -515,9 +580,34 @@ function App() {
       try {
         const savedKeys = await getSavedDeviceKeys(user.id)
         if (savedKeys) {
-          await registerDeviceKeys(savedKeys)
+          try {
+            await registerDeviceKeys(savedKeys)
+            if (!active) return
+            setDeviceKeys(savedKeys)
+            setCryptoSetupState('ready')
+            return
+          } catch (error) {
+            if (!(error instanceof DeviceRegistrationError) || error.status !== 409) throw error
+            await deleteSavedDeviceKeys(user.id)
+          }
+        }
+
+        const escrowResponse = await fetch('/api/key-escrow', { credentials: 'same-origin' })
+        if (!escrowResponse.ok) {
+          throw new Error(await getApiError(escrowResponse, 'Unable to load automatic key recovery.'))
+        }
+        const escrow = getManagedKeyEscrow(await escrowResponse.json())
+        if (escrow === undefined) throw new Error('The key service returned an invalid response.')
+        if (escrow) {
+          const restoredKeys = await restoreManagedDeviceKeys(
+            user.id,
+            escrow.identityPublicKey,
+            escrow.identityPrivateKey,
+          )
           if (!active) return
-          setDeviceKeys(savedKeys)
+          await saveDeviceKeys(restoredKeys)
+          await registerDeviceKeys(restoredKeys)
+          setDeviceKeys(restoredKeys)
           setCryptoSetupState('ready')
           return
         }
@@ -531,14 +621,17 @@ function App() {
         if (backup) {
           if (!active) return
           setRemoteKeyBackup(backup)
-          setCryptoSetupState('restore')
+          setCryptoSetupState('legacy')
           return
         }
 
-        const setup = await createNewKeySetup(user.id)
+        const setup = await createManagedKeySetup(user.id)
         if (!active) return
-        setPendingKeySetup(setup)
-        setCryptoSetupState('create')
+        await saveManagedKeyEscrow(setup)
+        await saveDeviceKeys(setup.deviceKeys)
+        await registerDeviceKeys(setup.deviceKeys)
+        setDeviceKeys(setup.deviceKeys)
+        setCryptoSetupState('ready')
       } catch (error) {
         if (!active) return
         setCryptoError(error instanceof Error ? error.message : 'Unable to initialize encryption.')
@@ -748,49 +841,31 @@ function App() {
     setProfileDialogOpen(true)
   }
 
-  async function completeKeySetup() {
-    if (!user || !pendingKeySetup) return
+  async function resetEncryptionKeys() {
+    if (!user || !remoteKeyBackup || !resetAcknowledged) return
     setCryptoError('')
     setCryptoBusy(true)
     try {
-      const response = await fetch('/api/key-backup', {
+      const response = await fetch('/api/encryption/reset', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(pendingKeySetup.backup),
+        body: JSON.stringify({ confirm: true }),
       })
       if (!response.ok) {
-        throw new Error(await getApiError(response, 'Unable to save the encrypted key backup.'))
+        throw new Error(await getApiError(response, 'Unable to reset encrypted chat.'))
       }
-      const savedBackup = getKeyBackup(await response.json())
-      if (!savedBackup) throw new Error('The key service returned an invalid backup.')
 
-      await saveDeviceKeys(pendingKeySetup.deviceKeys)
-      await registerDeviceKeys(pendingKeySetup.deviceKeys)
-      setDeviceKeys(pendingKeySetup.deviceKeys)
-      setPendingKeySetup(null)
+      await deleteSavedDeviceKeys(user.id)
+      const setup = await createManagedKeySetup(user.id)
+      await saveManagedKeyEscrow(setup)
+      await saveDeviceKeys(setup.deviceKeys)
+      await registerDeviceKeys(setup.deviceKeys)
+      setRemoteKeyBackup(null)
+      setDeviceKeys(setup.deviceKeys)
       setCryptoSetupState('ready')
     } catch (error) {
-      setCryptoError(error instanceof Error ? error.message : 'Unable to finish encryption setup.')
-    } finally {
-      setCryptoBusy(false)
-    }
-  }
-
-  async function restoreEncryptionKeys(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (!user || !remoteKeyBackup) return
-    setCryptoError('')
-    setCryptoBusy(true)
-    try {
-      const restoredKeys = await restoreDeviceKeys(user.id, recoveryPhrase, remoteKeyBackup)
-      await saveDeviceKeys(restoredKeys)
-      await registerDeviceKeys(restoredKeys)
-      setDeviceKeys(restoredKeys)
-      setRecoveryPhrase('')
-      setCryptoSetupState('ready')
-    } catch (error) {
-      setCryptoError(error instanceof Error ? error.message : 'Unable to restore encrypted keys.')
+      setCryptoError(error instanceof Error ? error.message : 'Unable to reset encrypted chat.')
     } finally {
       setCryptoBusy(false)
     }
@@ -1018,62 +1093,38 @@ function App() {
               <p>Checking this browser’s private device keys.</p>
             </>
           )}
-          {cryptoSetupState === 'create' && pendingKeySetup && (
+          {cryptoSetupState === 'legacy' && remoteKeyBackup && (
             <>
-              <span className="eyebrow">PRIVATE KEY RECOVERY</span>
-              <h1>Save your recovery phrase</h1>
+              <span className="eyebrow">ONE-TIME ENCRYPTION RESET</span>
+              <h1>Continue without a recovery phrase</h1>
               <p>
-                This 24-word phrase encrypts your account key backup. Save it somewhere private;
-                Howdy cannot recover it if you lose it.
+                This account still has an older key that can only be opened with its recovery
+                phrase. Email sign-in is enough for the new automatic recovery, but it cannot
+                unlock that old key.
               </p>
-              <div className="recovery-words" aria-label="Your 24-word recovery phrase">
-                {pendingKeySetup.phrase.split(' ').map((word, index) => (
-                  <span key={`${word}-${index}`}><b>{index + 1}</b>{word}</span>
-                ))}
-              </div>
               <p className="crypto-warning">
-                Experimental encryption, not independently audited. It has no forward secrecy or
-                contact-key verification. Do not use for highly sensitive messages.
+                Resetting makes existing direct messages unreadable and signs out other registered
+                devices from encrypted chat. Team chat is not affected. This cannot be undone.
               </p>
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={resetAcknowledged}
+                  onChange={(event) => setResetAcknowledged(event.target.checked)}
+                  disabled={cryptoBusy}
+                />
+                <span>I understand that old direct messages will no longer be readable.</span>
+              </label>
               {cryptoError && <p className="form-error" role="alert">{cryptoError}</p>}
               <button
                 className="primary-button"
                 type="button"
-                onClick={() => void completeKeySetup()}
-                disabled={cryptoBusy}
+                onClick={() => void resetEncryptionKeys()}
+                disabled={cryptoBusy || !resetAcknowledged}
               >
-                {cryptoBusy ? 'Saving encrypted keys…' : 'I saved my recovery phrase'}
+                {cryptoBusy ? 'Resetting…' : 'Reset and continue'}
                 <Icon name="arrow" size={18} />
               </button>
-            </>
-          )}
-          {cryptoSetupState === 'restore' && remoteKeyBackup && (
-            <>
-              <span className="eyebrow">RESTORE ENCRYPTED CHAT</span>
-              <h1>Enter your recovery phrase</h1>
-              <p>Use the 24 words saved when you first enabled encrypted chat.</p>
-              {cryptoError && <p className="form-error" role="alert">{cryptoError}</p>}
-              <form className="profile-form" onSubmit={restoreEncryptionKeys}>
-                <label htmlFor="recovery-phrase">Recovery phrase</label>
-                <textarea
-                  id="recovery-phrase"
-                  value={recoveryPhrase}
-                  onChange={(event) => setRecoveryPhrase(event.target.value)}
-                  rows={5}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  required
-                  disabled={cryptoBusy}
-                />
-                <button className="primary-button" type="submit" disabled={cryptoBusy}>
-                  {cryptoBusy ? 'Restoring…' : 'Restore encrypted chats'}
-                  <Icon name="arrow" size={18} />
-                </button>
-              </form>
-              <p className="crypto-warning">
-                This experimental encryption is not independently audited and has no forward secrecy.
-              </p>
             </>
           )}
           {cryptoSetupState === 'error' && (
@@ -1239,7 +1290,10 @@ function App() {
           </div>
           <footer className="sidebar-footer">
             <div className="encryption-icon">✳</div>
-            <span><strong>Chats are different.</strong><br />Team chat is plaintext; direct chat uses experimental encryption.</span>
+            <span>
+              <strong>Chats are different.</strong><br />
+              Team chat is plaintext; Howdy can recover direct-chat keys.
+            </span>
           </footer>
         </aside>
         <section className="chat-panel">
@@ -1260,7 +1314,7 @@ function App() {
                 <h2>{activeConversationTitle}</h2>
                 <p>
                   {activeConversationIsDirect
-                    ? 'Experimental end-to-end encryption'
+                    ? 'Server-recoverable encryption · not end-to-end'
                     : socketState === 'connected'
                       ? 'Connected'
                       : socketState === 'connecting'
@@ -1279,7 +1333,7 @@ function App() {
               {selectedConversationId ? (
                 directMessages.length === 0 ? (
                   <p className="empty-search">
-                    {directMessagesLoading ? 'Loading encrypted messages…' : 'No messages yet. Say hello privately.'}
+                    {directMessagesLoading ? 'Loading encrypted messages…' : 'No messages yet. Start a conversation.'}
                   </p>
                 ) : directMessages.map((message) => {
                   const ownMessage = message.senderId === user.id
@@ -1348,7 +1402,7 @@ function App() {
           </form>
           <p className="composer-hint">
             {selectedConversationId
-              ? 'Experimental E2EE · No forward secrecy or verified contact keys'
+              ? 'Encrypted on your device; Howdy can recover keys · not E2EE'
               : 'Shared team room · Not end-to-end encrypted'}
           </p>
         </section>

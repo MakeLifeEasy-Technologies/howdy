@@ -1353,32 +1353,6 @@ kbd {
   line-height: 1.7;
 }
 
-.recovery-words {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 7px;
-  margin: 20px 0;
-}
-
-.recovery-words span {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 7px;
-  border: 1px solid #e7ece7;
-  border-radius: 7px;
-  color: #34443a;
-  font-size: 11px;
-  user-select: all;
-}
-
-.recovery-words b {
-  color: #a0aaa2;
-  font-size: 9px;
-  font-weight: 500;
-}
-
 .crypto-setup-card .crypto-warning {
   margin: 20px 0;
   padding: 12px;
@@ -1386,6 +1360,21 @@ kbd {
   color: #7e633b;
   background: #fbf6eb;
   font-size: 10px;
+}
+
+.crypto-setup-card .checkbox-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 16px 0;
+  color: #34443a;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.crypto-setup-card .checkbox-label input {
+  flex: 0 0 auto;
+  margin: 2px 0 0;
 }
 
 .crypto-setup-card .primary-button {
@@ -1538,14 +1527,6 @@ kbd {
   .crypto-setup-card {
     margin: 14px 0;
     padding: 24px 18px;
-  }
-
-  .recovery-words {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-
-  .recovery-words span {
-    overflow-wrap: anywhere;
   }
 
   .login-page {

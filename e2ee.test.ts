@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  createNewKeySetup,
   decryptDirectMessage,
   encryptDirectMessage,
-  restoreDeviceKeys,
+  createManagedKeySetup,
+  restoreManagedDeviceKeys,
 } from './src/e2ee.ts'
+import { decryptKeyEscrow, encryptKeyEscrow } from './src/key-escrow.ts'
 
-test('direct messages decrypt for recipients, reject tampering, and restore from the recovery phrase', {
+test('direct messages decrypt on a device restored with the managed account key', {
   timeout: 30_000,
 }, async () => {
-  const alice = await createNewKeySetup('alice')
-  const bob = await createNewKeySetup('bob')
+  const alice = await createManagedKeySetup('alice')
+  const bob = await createManagedKeySetup('bob')
+  const restoredBob = await restoreManagedDeviceKeys(
+    'bob',
+    bob.deviceKeys.identityPublicKey,
+    bob.identityPrivateKey,
+  )
   const conversationId = 'conversation-test'
   const clientMessageId = crypto.randomUUID()
   const encrypted = await encryptDirectMessage(
@@ -26,13 +32,13 @@ test('direct messages decrypt for recipients, reject tampering, and restore from
         identity_public_key: alice.deviceKeys.identityPublicKey,
       },
       {
-        id: bob.deviceKeys.deviceId,
-        identity_public_key: bob.deviceKeys.identityPublicKey,
+        id: restoredBob.deviceId,
+        identity_public_key: restoredBob.identityPublicKey,
       },
     ],
   )
   const bobEnvelope = encrypted.envelopes.find(
-    ({ recipientDeviceId }) => recipientDeviceId === bob.deviceKeys.deviceId,
+    ({ recipientDeviceId }) => recipientDeviceId === restoredBob.deviceId,
   )
   assert.ok(bobEnvelope)
 
@@ -50,7 +56,7 @@ test('direct messages decrypt for recipients, reject tampering, and restore from
 
   assert.equal(
     await decryptDirectMessage(
-      bob.deviceKeys,
+      restoredBob,
       conversationId,
       message,
       alice.deviceKeys.signingPublicKey,
@@ -59,14 +65,22 @@ test('direct messages decrypt for recipients, reject tampering, and restore from
   )
   await assert.rejects(() =>
     decryptDirectMessage(
-      bob.deviceKeys,
+      restoredBob,
       conversationId,
       { ...message, ciphertext: `A${message.ciphertext.slice(1)}` },
       alice.deviceKeys.signingPublicKey,
     ),
   )
-  await assert.rejects(() => restoreDeviceKeys('alice', bob.phrase, alice.backup))
+})
 
-  const restoredAlice = await restoreDeviceKeys('alice', alice.phrase, alice.backup)
-  assert.equal(restoredAlice.identityPublicKey, alice.deviceKeys.identityPublicKey)
+test('server key escrow encrypts and authenticates the account key', async () => {
+  const secret = 'test-secret-with-more-than-thirty-two-characters'
+  const privateKey = crypto.getRandomValues(new Uint8Array(64))
+  const escrow = await encryptKeyEscrow(secret, 'alice', 'public-key', privateKey)
+
+  assert.deepEqual(await decryptKeyEscrow(secret, 'alice', escrow), privateKey)
+  await assert.rejects(() =>
+    decryptKeyEscrow('another-test-secret-with-more-than-thirty-two-chars', 'alice', escrow),
+  )
+  await assert.rejects(() => decryptKeyEscrow(secret, 'bob', escrow))
 })

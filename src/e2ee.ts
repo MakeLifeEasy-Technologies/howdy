@@ -1,22 +1,9 @@
-import { generateMnemonic, validateMnemonic } from '@scure/bip39'
-import { wordlist } from '@scure/bip39/wordlists/english.js'
-
 const KEY_DATABASE = 'howdy-device-keys'
 const KEY_DATABASE_VERSION = 1
 const KEY_STORE = 'devices'
-const RECOVERY_ITERATIONS = 600_000
 const SIGNATURE_BYTES = 64
 const MESSAGE_CRYPTO_SUITE = 'HOWDY_RSA3072_AESGCM256_ECDSAP256_V1'
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/
-
-export interface KeyBackup {
-  protocolVersion: 1
-  identityPublicKey: string
-  salt: string
-  iv: string
-  ciphertext: string
-  createdAt?: number
-}
 
 export interface DeviceKeys {
   accountId: string
@@ -27,9 +14,8 @@ export interface DeviceKeys {
   signingPrivateKey: CryptoKey
 }
 
-export interface NewKeySetup {
-  phrase: string
-  backup: KeyBackup
+export interface ManagedKeySetup {
+  identityPrivateKey: string
   deviceKeys: DeviceKeys
 }
 
@@ -91,60 +77,6 @@ function getAssociatedData(
   )
 }
 
-function normalizePhrase(phrase: string): string {
-  return phrase.trim().split(/\s+/).join(' ').normalize('NFKD')
-}
-
-async function deriveRecoveryKey(phrase: string, salt: Uint8Array): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey(
-    'raw',
-    toArrayBuffer(new TextEncoder().encode(normalizePhrase(phrase))),
-    'PBKDF2',
-    false,
-    ['deriveKey'],
-  )
-  return crypto.subtle.deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: toArrayBuffer(salt),
-      iterations: RECOVERY_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    material,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  )
-}
-
-async function encryptPrivateKeyBackup(
-  accountId: string,
-  phrase: string,
-  identityPublicKey: string,
-  privateKeyBytes: Uint8Array,
-): Promise<KeyBackup> {
-  const salt = crypto.getRandomValues(new Uint8Array(16))
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const recoveryKey = await deriveRecoveryKey(phrase, salt)
-  const ciphertext = await crypto.subtle.encrypt(
-    {
-      name: 'AES-GCM',
-      iv: toArrayBuffer(iv),
-      additionalData: new TextEncoder().encode(`howdy:identity-backup:v1:${accountId}`),
-    },
-    recoveryKey,
-    toArrayBuffer(privateKeyBytes),
-  )
-
-  return {
-    protocolVersion: 1,
-    identityPublicKey,
-    salt: bytesToBase64Url(salt),
-    iv: bytesToBase64Url(iv),
-    ciphertext: bytesToBase64Url(new Uint8Array(ciphertext)),
-  }
-}
-
 async function makeSigningKeys(): Promise<{
   publicKey: string
   privateKey: CryptoKey
@@ -166,8 +98,10 @@ async function makeSigningKeys(): Promise<{
   return { publicKey: bytesToBase64Url(publicBytes), privateKey }
 }
 
-export async function createNewKeySetup(accountId: string): Promise<NewKeySetup> {
-  const phrase = generateMnemonic(wordlist, 256)
+async function generateIdentityKeys(accountId: string): Promise<{
+  privateKeyBytes: Uint8Array
+  deviceKeys: DeviceKeys
+}> {
   const identityPair = await crypto.subtle.generateKey(
     {
       name: 'RSA-OAEP',
@@ -189,66 +123,48 @@ export async function createNewKeySetup(accountId: string): Promise<NewKeySetup>
     ['decrypt'],
   )
   const signingKeys = await makeSigningKeys()
-  const backup = await encryptPrivateKeyBackup(
-    accountId,
-    phrase,
-    identityPublicKey,
-    privateBytes,
-  )
 
   return {
-    phrase,
-    backup,
+    privateKeyBytes: privateBytes,
     deviceKeys: {
-      accountId,
-      deviceId: crypto.randomUUID(),
-      identityPublicKey,
-      identityPrivateKey,
-      signingPublicKey: signingKeys.publicKey,
-      signingPrivateKey: signingKeys.privateKey,
+        accountId,
+        deviceId: crypto.randomUUID(),
+        identityPublicKey,
+        identityPrivateKey,
+        signingPublicKey: signingKeys.publicKey,
+        signingPrivateKey: signingKeys.privateKey,
     },
   }
 }
 
-export async function restoreDeviceKeys(
-  accountId: string,
-  suppliedPhrase: string,
-  backup: KeyBackup,
-): Promise<DeviceKeys> {
-  const phrase = normalizePhrase(suppliedPhrase)
-  if (backup.protocolVersion !== 1 || !validateMnemonic(phrase, wordlist)) {
-    throw new Error('Enter the 24-word recovery phrase exactly as it was saved.')
+export async function createManagedKeySetup(accountId: string): Promise<ManagedKeySetup> {
+  const generated = await generateIdentityKeys(accountId)
+  return {
+    identityPrivateKey: bytesToBase64Url(generated.privateKeyBytes),
+    deviceKeys: generated.deviceKeys,
   }
+}
 
-  try {
-    const recoveryKey = await deriveRecoveryKey(phrase, base64UrlToBytes(backup.salt))
-    const privateBytes = await crypto.subtle.decrypt(
-      {
-        name: 'AES-GCM',
-        iv: toArrayBuffer(base64UrlToBytes(backup.iv)),
-        additionalData: new TextEncoder().encode(`howdy:identity-backup:v1:${accountId}`),
-      },
-      recoveryKey,
-      toArrayBuffer(base64UrlToBytes(backup.ciphertext)),
-    )
-    const identityPrivateKey = await crypto.subtle.importKey(
-      'pkcs8',
-      privateBytes,
-      { name: 'RSA-OAEP', hash: 'SHA-256' },
-      false,
-      ['decrypt'],
-    )
-    const signingKeys = await makeSigningKeys()
-    return {
-      accountId,
-      deviceId: crypto.randomUUID(),
-      identityPublicKey: backup.identityPublicKey,
-      identityPrivateKey,
-      signingPublicKey: signingKeys.publicKey,
-      signingPrivateKey: signingKeys.privateKey,
-    }
-  } catch {
-    throw new Error('That recovery phrase could not unlock this account.')
+export async function restoreManagedDeviceKeys(
+  accountId: string,
+  identityPublicKey: string,
+  encodedIdentityPrivateKey: string,
+): Promise<DeviceKeys> {
+  const identityPrivateKey = await crypto.subtle.importKey(
+    'pkcs8',
+    toArrayBuffer(base64UrlToBytes(encodedIdentityPrivateKey)),
+    { name: 'RSA-OAEP', hash: 'SHA-256' },
+    false,
+    ['decrypt'],
+  )
+  const signingKeys = await makeSigningKeys()
+  return {
+    accountId,
+    deviceId: crypto.randomUUID(),
+    identityPublicKey,
+    identityPrivateKey,
+    signingPublicKey: signingKeys.publicKey,
+    signingPrivateKey: signingKeys.privateKey,
   }
 }
 
@@ -258,6 +174,18 @@ export async function saveDeviceKeys(deviceKeys: DeviceKeys): Promise<void> {
     const transaction = database.transaction(KEY_STORE, 'readwrite')
     const completed = transactionComplete(transaction)
     transaction.objectStore(KEY_STORE).put(deviceKeys)
+    await completed
+  } finally {
+    database.close()
+  }
+}
+
+export async function deleteSavedDeviceKeys(accountId: string): Promise<void> {
+  const database = await openKeyDatabase()
+  try {
+    const transaction = database.transaction(KEY_STORE, 'readwrite')
+    const completed = transactionComplete(transaction)
+    transaction.objectStore(KEY_STORE).delete(accountId)
     await completed
   } finally {
     database.close()
