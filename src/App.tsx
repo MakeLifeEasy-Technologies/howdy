@@ -1,4 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  createNewKeySetup,
+  decryptDirectMessage,
+  encryptDirectMessage,
+  getSavedDeviceKeys,
+  restoreDeviceKeys,
+  saveDeviceKeys,
+  type DeviceKeys,
+  type EncryptedDirectMessage,
+  type KeyBackup,
+  type NewKeySetup,
+  type RecipientDevice,
+} from './e2ee'
 import './App.css'
 
 type User = { id: string; email: string }
@@ -7,8 +20,23 @@ type DirectoryProfile = Profile & {
   userId: string
   email: string
   hasProfile: boolean
+  hasDevice: boolean
   isRegistered: boolean
 }
+type Conversation = {
+  id: string
+  kind: 'direct' | 'group'
+  createdAt: number
+  lastMessageAt: number | null
+  peerUserId: string | null
+  peerEmail: string | null
+  peerName: string | null
+}
+type ConversationDevice = RecipientDevice & {
+  user_id: string
+  signing_public_key: string
+}
+type DirectChatMessage = EncryptedDirectMessage & { text: string }
 type ChatMessage = {
   id: string
   userId: string
@@ -17,6 +45,7 @@ type ChatMessage = {
   createdAt: number
 }
 type SocketState = 'connecting' | 'connected' | 'disconnected'
+type CryptoSetupState = 'loading' | 'create' | 'restore' | 'ready' | 'error'
 
 function Icon({ name, size = 20 }: { name: 'chat' | 'arrow' | 'logout'; size?: number }) {
   const paths = {
@@ -124,9 +153,215 @@ function getDirectoryProfiles(body: unknown): DirectoryProfile[] {
       typeof profile.updatedAt === 'number' &&
       'hasProfile' in profile &&
       typeof profile.hasProfile === 'boolean' &&
+      'hasDevice' in profile &&
+      typeof profile.hasDevice === 'boolean' &&
       'isRegistered' in profile &&
       typeof profile.isRegistered === 'boolean',
   )
+}
+
+function getKeyBackup(body: unknown): KeyBackup | null | undefined {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('backup' in body)
+  ) {
+    return undefined
+  }
+  if (body.backup === null) return null
+  if (
+    typeof body.backup !== 'object' ||
+    body.backup === null ||
+    !('protocolVersion' in body.backup) ||
+    body.backup.protocolVersion !== 1 ||
+    !('identityPublicKey' in body.backup) ||
+    typeof body.backup.identityPublicKey !== 'string' ||
+    !('salt' in body.backup) ||
+    typeof body.backup.salt !== 'string' ||
+    !('iv' in body.backup) ||
+    typeof body.backup.iv !== 'string' ||
+    !('ciphertext' in body.backup) ||
+    typeof body.backup.ciphertext !== 'string'
+  ) {
+    return undefined
+  }
+  return {
+    protocolVersion: 1,
+    identityPublicKey: body.backup.identityPublicKey,
+    salt: body.backup.salt,
+    iv: body.backup.iv,
+    ciphertext: body.backup.ciphertext,
+    ...('createdAt' in body.backup && typeof body.backup.createdAt === 'number'
+      ? { createdAt: body.backup.createdAt }
+      : {}),
+  }
+}
+
+function getConversations(body: unknown): Conversation[] {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('conversations' in body) ||
+    !Array.isArray(body.conversations)
+  ) {
+    return []
+  }
+  return body.conversations.flatMap((conversation): Conversation[] => {
+    if (
+      typeof conversation !== 'object' ||
+      conversation === null ||
+      !('id' in conversation) ||
+      typeof conversation.id !== 'string' ||
+      !('kind' in conversation) ||
+      (conversation.kind !== 'direct' && conversation.kind !== 'group') ||
+      !('created_at' in conversation) ||
+      typeof conversation.created_at !== 'number'
+    ) {
+      return []
+    }
+    return [{
+      id: conversation.id,
+      kind: conversation.kind,
+      createdAt: conversation.created_at,
+      lastMessageAt:
+        'last_message_at' in conversation && typeof conversation.last_message_at === 'number'
+          ? conversation.last_message_at
+          : null,
+      peerUserId:
+        'peer_user_id' in conversation && typeof conversation.peer_user_id === 'string'
+          ? conversation.peer_user_id
+          : null,
+      peerEmail:
+        'peer_email' in conversation && typeof conversation.peer_email === 'string'
+          ? conversation.peer_email
+          : null,
+      peerName:
+        'peer_name' in conversation && typeof conversation.peer_name === 'string'
+          ? conversation.peer_name
+          : null,
+    }]
+  })
+}
+
+function getConversationDevices(body: unknown): ConversationDevice[] {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('devices' in body) ||
+    !Array.isArray(body.devices)
+  ) {
+    return []
+  }
+  return body.devices.filter(
+    (device): device is ConversationDevice =>
+      typeof device === 'object' &&
+      device !== null &&
+      'id' in device &&
+      typeof device.id === 'string' &&
+      'user_id' in device &&
+      typeof device.user_id === 'string' &&
+      'identity_public_key' in device &&
+      typeof device.identity_public_key === 'string' &&
+      'signing_public_key' in device &&
+      typeof device.signing_public_key === 'string',
+  )
+}
+
+function getEncryptedMessages(body: unknown): EncryptedDirectMessage[] {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('messages' in body) ||
+    !Array.isArray(body.messages)
+  ) {
+    return []
+  }
+  return body.messages.filter(
+    (message): message is EncryptedDirectMessage =>
+      typeof message === 'object' &&
+      message !== null &&
+      'id' in message &&
+      typeof message.id === 'string' &&
+      'senderId' in message &&
+      typeof message.senderId === 'string' &&
+      'senderDeviceId' in message &&
+      typeof message.senderDeviceId === 'string' &&
+      'clientMessageId' in message &&
+      typeof message.clientMessageId === 'string' &&
+      'cryptoVersion' in message &&
+      typeof message.cryptoVersion === 'number' &&
+      'cryptoSuite' in message &&
+      typeof message.cryptoSuite === 'string' &&
+      'ciphertext' in message &&
+      typeof message.ciphertext === 'string' &&
+      'envelope' in message &&
+      typeof message.envelope === 'string' &&
+      'createdAt' in message &&
+      typeof message.createdAt === 'number',
+  )
+}
+
+async function loadDecryptedMessages(
+  conversationId: string,
+  deviceKeys: DeviceKeys,
+): Promise<DirectChatMessage[]> {
+  const [devicesResponse, messagesResponse] = await Promise.all([
+    fetch(`/api/conversations/${conversationId}/devices`, { credentials: 'same-origin' }),
+    fetch(
+      `/api/conversations/${conversationId}/messages?deviceId=${encodeURIComponent(deviceKeys.deviceId)}`,
+      { credentials: 'same-origin' },
+    ),
+  ])
+  if (!devicesResponse.ok) {
+    throw new Error(await getApiError(devicesResponse, 'Unable to load encryption keys.'))
+  }
+  if (!messagesResponse.ok) {
+    throw new Error(await getApiError(messagesResponse, 'Unable to load direct messages.'))
+  }
+
+  const devices = getConversationDevices(await devicesResponse.json())
+  const messages = getEncryptedMessages(await messagesResponse.json())
+  const signingKeys = new Map(devices.map((device) => [device.id, device.signing_public_key]))
+
+  return Promise.all(
+    messages.map(async (message) => {
+      const signingKey = signingKeys.get(message.senderDeviceId)
+      if (!signingKey) throw new Error('A sender device key is missing for this message.')
+      const text = await decryptDirectMessage(deviceKeys, conversationId, message, signingKey)
+      return { ...message, text }
+    }),
+  )
+}
+
+async function registerDeviceKeys(deviceKeys: DeviceKeys): Promise<void> {
+  const response = await fetch('/api/devices', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      id: deviceKeys.deviceId,
+      identityPublicKey: deviceKeys.identityPublicKey,
+      signingPublicKey: deviceKeys.signingPublicKey,
+    }),
+  })
+  if (!response.ok) {
+    throw new Error(await getApiError(response, 'Unable to register this encrypted device.'))
+  }
+}
+
+function getCreatedConversationId(body: unknown): string | null {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('conversation' in body) ||
+    typeof body.conversation !== 'object' ||
+    body.conversation === null ||
+    !('id' in body.conversation) ||
+    typeof body.conversation.id !== 'string'
+  ) {
+    return null
+  }
+  return body.conversation.id
 }
 
 function initials(name: string): string {
@@ -192,6 +427,18 @@ function App() {
   const [loginCode, setLoginCode] = useState('')
   const [codeSent, setCodeSent] = useState(false)
   const [authBusy, setAuthBusy] = useState(false)
+  const [cryptoSetupState, setCryptoSetupState] = useState<CryptoSetupState>('loading')
+  const [deviceKeys, setDeviceKeys] = useState<DeviceKeys | null>(null)
+  const [pendingKeySetup, setPendingKeySetup] = useState<NewKeySetup | null>(null)
+  const [remoteKeyBackup, setRemoteKeyBackup] = useState<KeyBackup | null>(null)
+  const [recoveryPhrase, setRecoveryPhrase] = useState('')
+  const [cryptoBusy, setCryptoBusy] = useState(false)
+  const [cryptoError, setCryptoError] = useState('')
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
+  const [directMessages, setDirectMessages] = useState<DirectChatMessage[]>([])
+  const [loadedDirectConversationId, setLoadedDirectConversationId] = useState<string | null>(null)
+  const [directError, setDirectError] = useState('')
   const [profile, setProfile] = useState<Profile | null>(null)
   const [profileDialogOpen, setProfileDialogOpen] = useState(false)
   const [profileDraftName, setProfileDraftName] = useState('')
@@ -254,6 +501,50 @@ function App() {
       .catch(() => {
         if (active) setProfileError('Unable to load your profile.')
       })
+
+    return () => {
+      active = false
+    }
+  }, [user])
+
+  useEffect(() => {
+    if (!user) return
+    let active = true
+
+    void (async () => {
+      try {
+        const savedKeys = await getSavedDeviceKeys(user.id)
+        if (savedKeys) {
+          await registerDeviceKeys(savedKeys)
+          if (!active) return
+          setDeviceKeys(savedKeys)
+          setCryptoSetupState('ready')
+          return
+        }
+
+        const response = await fetch('/api/key-backup', { credentials: 'same-origin' })
+        if (!response.ok) {
+          throw new Error(await getApiError(response, 'Unable to load encrypted account keys.'))
+        }
+        const backup = getKeyBackup(await response.json())
+        if (backup === undefined) throw new Error('The key service returned an invalid response.')
+        if (backup) {
+          if (!active) return
+          setRemoteKeyBackup(backup)
+          setCryptoSetupState('restore')
+          return
+        }
+
+        const setup = await createNewKeySetup(user.id)
+        if (!active) return
+        setPendingKeySetup(setup)
+        setCryptoSetupState('create')
+      } catch (error) {
+        if (!active) return
+        setCryptoError(error instanceof Error ? error.message : 'Unable to initialize encryption.')
+        setCryptoSetupState('error')
+      }
+    })()
 
     return () => {
       active = false
@@ -368,7 +659,83 @@ function App() {
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+  }, [messages, directMessages])
+
+  useEffect(() => {
+    if (!user || cryptoSetupState !== 'ready') return
+    let active = true
+
+    void fetch('/api/conversations', { credentials: 'same-origin' })
+      .then(async (response) => {
+        if (!active) return
+        if (!response.ok) {
+          setDirectError(await getApiError(response, 'Unable to load direct chats.'))
+          return
+        }
+        setConversations(getConversations(await response.json()))
+      })
+      .catch(() => {
+        if (active) setDirectError('Unable to load direct chats.')
+      })
+
+    return () => {
+      active = false
+    }
+  }, [user, cryptoSetupState])
+
+  useEffect(() => {
+    if (!selectedConversationId || !deviceKeys) return
+    let active = true
+    const conversationId = selectedConversationId
+
+    const refreshMessages = async () => {
+      try {
+        const decryptedMessages = await loadDecryptedMessages(conversationId, deviceKeys)
+        if (!active) return
+        setDirectMessages(decryptedMessages)
+        setDirectError('')
+      } catch (error) {
+        if (!active) return
+        setDirectError(error instanceof Error ? error.message : 'Unable to decrypt direct messages.')
+      } finally {
+        if (active) setLoadedDirectConversationId(conversationId)
+      }
+    }
+
+    void refreshMessages()
+    const socketUrl = new URL(
+      `/api/conversations/${conversationId}/socket`,
+      window.location.href,
+    )
+    socketUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const socket = new WebSocket(socketUrl)
+    socket.onmessage = (event: MessageEvent<string>) => {
+      if (!active) return
+      let payload: unknown
+      try {
+        payload = JSON.parse(event.data)
+      } catch {
+        setDirectError('The direct chat server sent an invalid response.')
+        return
+      }
+      if (
+        typeof payload === 'object' &&
+        payload !== null &&
+        'type' in payload &&
+        payload.type === 'message-available'
+      ) {
+        void refreshMessages()
+      }
+    }
+    socket.onerror = () => {
+      if (active) setDirectError('Live updates are unavailable; reload the chat to sync messages.')
+    }
+
+    return () => {
+      active = false
+      socket.close(1000, 'Conversation changed.')
+    }
+  }, [selectedConversationId, deviceKeys])
 
   function signOut() {
     window.location.assign('/api/logout')
@@ -379,6 +746,91 @@ function App() {
     setProfileDraftAbout(profile?.about ?? '')
     setProfileError('')
     setProfileDialogOpen(true)
+  }
+
+  async function completeKeySetup() {
+    if (!user || !pendingKeySetup) return
+    setCryptoError('')
+    setCryptoBusy(true)
+    try {
+      const response = await fetch('/api/key-backup', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(pendingKeySetup.backup),
+      })
+      if (!response.ok) {
+        throw new Error(await getApiError(response, 'Unable to save the encrypted key backup.'))
+      }
+      const savedBackup = getKeyBackup(await response.json())
+      if (!savedBackup) throw new Error('The key service returned an invalid backup.')
+
+      await saveDeviceKeys(pendingKeySetup.deviceKeys)
+      await registerDeviceKeys(pendingKeySetup.deviceKeys)
+      setDeviceKeys(pendingKeySetup.deviceKeys)
+      setPendingKeySetup(null)
+      setCryptoSetupState('ready')
+    } catch (error) {
+      setCryptoError(error instanceof Error ? error.message : 'Unable to finish encryption setup.')
+    } finally {
+      setCryptoBusy(false)
+    }
+  }
+
+  async function restoreEncryptionKeys(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!user || !remoteKeyBackup) return
+    setCryptoError('')
+    setCryptoBusy(true)
+    try {
+      const restoredKeys = await restoreDeviceKeys(user.id, recoveryPhrase, remoteKeyBackup)
+      await saveDeviceKeys(restoredKeys)
+      await registerDeviceKeys(restoredKeys)
+      setDeviceKeys(restoredKeys)
+      setRecoveryPhrase('')
+      setCryptoSetupState('ready')
+    } catch (error) {
+      setCryptoError(error instanceof Error ? error.message : 'Unable to restore encrypted keys.')
+    } finally {
+      setCryptoBusy(false)
+    }
+  }
+
+  async function startDirectConversation(person: DirectoryProfile) {
+    if (!person.isRegistered) return
+    setProfileError('')
+    try {
+      const response = await fetch('/api/conversations/direct', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: person.email }),
+      })
+      if (!response.ok) {
+        setProfileError(await getApiError(response, 'Unable to start a direct chat.'))
+        return
+      }
+      const conversationId = getCreatedConversationId(await response.json())
+      if (!conversationId) {
+        setProfileError('The conversation service returned an invalid response.')
+        return
+      }
+
+      const listResponse = await fetch('/api/conversations', { credentials: 'same-origin' })
+      if (!listResponse.ok) {
+        setProfileError(await getApiError(listResponse, 'Unable to load direct chats.'))
+        return
+      }
+      setConversations(getConversations(await listResponse.json()))
+      setDirectMessages([])
+      setLoadedDirectConversationId(null)
+      setDirectError('')
+      setSelectedConversationId(conversationId)
+      setSelectedProfile(null)
+      setMobileListOpen(false)
+    } catch {
+      setProfileError('Unable to start a direct chat.')
+    }
   }
 
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
@@ -476,9 +928,57 @@ function App() {
     }
   }
 
-  function sendMessage(event: FormEvent<HTMLFormElement>) {
+  async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const text = draft.trim()
+    if (selectedConversationId) {
+      if (!user || !deviceKeys || !text) return
+      setDirectError('')
+      try {
+        const devicesResponse = await fetch(
+          `/api/conversations/${selectedConversationId}/devices`,
+          { credentials: 'same-origin' },
+        )
+        if (!devicesResponse.ok) {
+          setDirectError(await getApiError(devicesResponse, 'Unable to load encryption keys.'))
+          return
+        }
+        const recipients = getConversationDevices(await devicesResponse.json())
+        const clientMessageId = crypto.randomUUID()
+        const encrypted = await encryptDirectMessage(
+          deviceKeys,
+          selectedConversationId,
+          user.id,
+          clientMessageId,
+          text,
+          recipients,
+        )
+        const response = await fetch(
+          `/api/conversations/${selectedConversationId}/messages`,
+          {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              senderDeviceId: deviceKeys.deviceId,
+              clientMessageId,
+              ...encrypted,
+            }),
+          },
+        )
+        if (!response.ok) {
+          setDirectError(await getApiError(response, 'Unable to send the encrypted message.'))
+          return
+        }
+        setDraft('')
+        setDirectMessages(await loadDecryptedMessages(selectedConversationId, deviceKeys))
+        setLoadedDirectConversationId(selectedConversationId)
+      } catch (error) {
+        setDirectError(error instanceof Error ? error.message : 'Unable to send the encrypted message.')
+      }
+      return
+    }
+
     const socket = socketRef.current
     if (
       !text ||
@@ -504,7 +1004,115 @@ function App() {
     )
   }
 
+  if (user && cryptoSetupState !== 'ready') {
+    return (
+      <main className="crypto-setup-page">
+        <section className="crypto-setup-card">
+          <a className="brand crypto-setup-brand" href="#home">
+            <span className="brand-mark"><Icon name="chat" size={22} /></span>
+            howdy
+          </a>
+          {cryptoSetupState === 'loading' && (
+            <>
+              <h1>Preparing encrypted chat…</h1>
+              <p>Checking this browser’s private device keys.</p>
+            </>
+          )}
+          {cryptoSetupState === 'create' && pendingKeySetup && (
+            <>
+              <span className="eyebrow">PRIVATE KEY RECOVERY</span>
+              <h1>Save your recovery phrase</h1>
+              <p>
+                This 24-word phrase encrypts your account key backup. Save it somewhere private;
+                Howdy cannot recover it if you lose it.
+              </p>
+              <div className="recovery-words" aria-label="Your 24-word recovery phrase">
+                {pendingKeySetup.phrase.split(' ').map((word, index) => (
+                  <span key={`${word}-${index}`}><b>{index + 1}</b>{word}</span>
+                ))}
+              </div>
+              <p className="crypto-warning">
+                Experimental encryption, not independently audited. It has no forward secrecy or
+                contact-key verification. Do not use for highly sensitive messages.
+              </p>
+              {cryptoError && <p className="form-error" role="alert">{cryptoError}</p>}
+              <button
+                className="primary-button"
+                type="button"
+                onClick={() => void completeKeySetup()}
+                disabled={cryptoBusy}
+              >
+                {cryptoBusy ? 'Saving encrypted keys…' : 'I saved my recovery phrase'}
+                <Icon name="arrow" size={18} />
+              </button>
+            </>
+          )}
+          {cryptoSetupState === 'restore' && remoteKeyBackup && (
+            <>
+              <span className="eyebrow">RESTORE ENCRYPTED CHAT</span>
+              <h1>Enter your recovery phrase</h1>
+              <p>Use the 24 words saved when you first enabled encrypted chat.</p>
+              {cryptoError && <p className="form-error" role="alert">{cryptoError}</p>}
+              <form className="profile-form" onSubmit={restoreEncryptionKeys}>
+                <label htmlFor="recovery-phrase">Recovery phrase</label>
+                <textarea
+                  id="recovery-phrase"
+                  value={recoveryPhrase}
+                  onChange={(event) => setRecoveryPhrase(event.target.value)}
+                  rows={5}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  disabled={cryptoBusy}
+                />
+                <button className="primary-button" type="submit" disabled={cryptoBusy}>
+                  {cryptoBusy ? 'Restoring…' : 'Restore encrypted chats'}
+                  <Icon name="arrow" size={18} />
+                </button>
+              </form>
+              <p className="crypto-warning">
+                This experimental encryption is not independently audited and has no forward secrecy.
+              </p>
+            </>
+          )}
+          {cryptoSetupState === 'error' && (
+            <>
+              <h1>Encrypted chat could not start</h1>
+              <p className="form-error" role="alert">
+                {cryptoError || 'The browser could not initialize private device keys.'}
+              </p>
+              <button
+                className="primary-button"
+                type="button"
+                onClick={() => window.location.reload()}
+              >
+                Retry
+                <Icon name="arrow" size={18} />
+              </button>
+            </>
+          )}
+          <a className="back-link crypto-signout" href="/api/logout">Sign out</a>
+        </section>
+      </main>
+    )
+  }
+
   if (user) {
+    const activeConversation = conversations.find(
+      (conversation) => conversation.id === selectedConversationId,
+    )
+    const activeConversationTitle =
+      activeConversation?.peerName ??
+      activeConversation?.peerEmail ??
+      (selectedConversationId ? 'Direct chat' : 'Company team')
+    const activeConversationIsDirect = selectedConversationId !== null
+    const directConversations = conversations.filter(
+      (conversation) => conversation.kind === 'direct',
+    )
+    const directMessagesLoading =
+      selectedConversationId !== null && loadedDirectConversationId !== selectedConversationId
+
     return (
       <main className={`messenger${mobileListOpen ? ' mobile-list-open' : ''}`}>
         <aside className="sidebar">
@@ -543,9 +1151,12 @@ function App() {
             )}
             <div className="list-heading">TEAM <span>1</span></div>
             <button
-              className="conversation-row selected"
+              className={`conversation-row${selectedConversationId === null ? ' selected' : ''}`}
               type="button"
-              onClick={() => setMobileListOpen(false)}
+              onClick={() => {
+                setSelectedConversationId(null)
+                setMobileListOpen(false)
+              }}
             >
               <span className="avatar avatar-mint">HQ</span>
               <span className="conversation-copy">
@@ -553,6 +1164,34 @@ function App() {
                 <span className="conversation-preview">Shared with active employees</span>
               </span>
             </button>
+            <div className="direct-conversations">
+              <div className="list-heading">DIRECT CHATS <span>{directConversations.length}</span></div>
+              {directConversations.length === 0 ? (
+                <p className="directory-empty">Choose someone below to start a private chat.</p>
+              ) : directConversations.map((conversation) => {
+                  const name = conversation.peerName ?? conversation.peerEmail ?? 'Direct chat'
+                  return (
+                    <button
+                      className={`person-row${selectedConversationId === conversation.id ? ' selected' : ''}`}
+                      key={conversation.id}
+                      type="button"
+                      onClick={() => {
+                        setDirectMessages([])
+                        setLoadedDirectConversationId(null)
+                        setDirectError('')
+                        setSelectedConversationId(conversation.id)
+                        setMobileListOpen(false)
+                      }}
+                    >
+                      <span className="avatar avatar-violet">{initials(name)}</span>
+                      <span className="conversation-copy">
+                        <span className="conversation-name">{name}</span>
+                        <span className="conversation-preview">Encrypted direct chat</span>
+                      </span>
+                    </button>
+                  )
+                })}
+            </div>
             <div className="people-directory">
               <div className="list-heading">PEOPLE <span>{directory.length}</span></div>
               <input
@@ -578,7 +1217,10 @@ function App() {
                   className="person-row"
                   key={person.userId}
                   type="button"
-                  onClick={() => setSelectedProfile(person)}
+                  onClick={() => {
+                    setProfileError('')
+                    setSelectedProfile(person)
+                  }}
                 >
                   <span className="avatar avatar-mint">{initials(person.displayName)}</span>
                   <span className="conversation-copy">
@@ -586,6 +1228,8 @@ function App() {
                     <span className="conversation-preview">
                       {!person.isRegistered
                         ? 'Not on Howdy yet'
+                        : !person.hasDevice
+                          ? 'Encryption setup required'
                         : person.about || person.email}
                     </span>
                   </span>
@@ -595,7 +1239,7 @@ function App() {
           </div>
           <footer className="sidebar-footer">
             <div className="encryption-icon">✳</div>
-            <span><strong>Basic team chat.</strong><br />Messages are stored by Howdy, not end-to-end encrypted.</span>
+            <span><strong>Chats are different.</strong><br />Team chat is plaintext; direct chat uses experimental encryption.</span>
           </footer>
         </aside>
         <section className="chat-panel">
@@ -609,18 +1253,49 @@ function App() {
               ‹
             </button>
             <div className="chat-person">
-              <span className="avatar avatar-mint">HQ</span>
+              <span className={`avatar${activeConversationIsDirect ? ' avatar-violet' : ' avatar-mint'}`}>
+                {activeConversationIsDirect ? initials(activeConversationTitle) : 'HQ'}
+              </span>
               <div>
-                <h2>Company team</h2>
-                <p>{socketState === 'connected' ? 'Connected' : socketState === 'connecting' ? 'Connecting…' : 'Disconnected'}</p>
+                <h2>{activeConversationTitle}</h2>
+                <p>
+                  {activeConversationIsDirect
+                    ? 'Experimental end-to-end encryption'
+                    : socketState === 'connected'
+                      ? 'Connected'
+                      : socketState === 'connecting'
+                        ? 'Connecting…'
+                        : 'Disconnected'}
+                </p>
               </div>
             </div>
           </header>
           <div className="message-scroll">
-            <div className="date-divider">COMPANY TEAM</div>
-            {chatError && <p className="form-error" role="alert">{chatError}</p>}
+            <div className="date-divider">{activeConversationTitle.toUpperCase()}</div>
+            {selectedConversationId
+              ? directError && <p className="form-error" role="alert">{directError}</p>
+              : chatError && <p className="form-error" role="alert">{chatError}</p>}
             <div className="messages" aria-live="polite">
-              {messages.length === 0 ? (
+              {selectedConversationId ? (
+                directMessages.length === 0 ? (
+                  <p className="empty-search">
+                    {directMessagesLoading ? 'Loading encrypted messages…' : 'No messages yet. Say hello privately.'}
+                  </p>
+                ) : directMessages.map((message) => {
+                  const ownMessage = message.senderId === user.id
+                  return (
+                    <div className={`message-row${ownMessage ? ' message-own' : ''}`} key={message.id}>
+                      <div className="message-content">
+                        <span className="message-author">
+                          {ownMessage ? 'You' : activeConversationTitle}
+                        </span>
+                        <div className="message-bubble">{message.text}</div>
+                        <span className="message-time">{formatTime(message.createdAt)}</span>
+                      </div>
+                    </div>
+                  )
+                })
+              ) : messages.length === 0 ? (
                 <p className="empty-search">No messages yet. Say hello to your team.</p>
               ) : messages.map((message) => {
                 const ownMessage = message.userId === user.id
@@ -640,25 +1315,42 @@ function App() {
           <form className="composer" onSubmit={sendMessage}>
             <div className="composer-input">
               <input
-                aria-label="Message the team"
+                aria-label={selectedConversationId ? 'Send an encrypted direct message' : 'Message the team'}
                 autoComplete="off"
                 maxLength={2000}
-                placeholder={socketState === 'connected' ? 'Write a message…' : 'Connecting to team chat…'}
+                placeholder={
+                  selectedConversationId
+                    ? 'Write an encrypted message…'
+                    : socketState === 'connected'
+                      ? 'Write a message…'
+                      : 'Connecting to team chat…'
+                }
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
-                disabled={socketState !== 'connected'}
+                disabled={
+                  selectedConversationId
+                    ? !deviceKeys
+                    : socketState !== 'connected'
+                }
               />
             </div>
             <button
               className="send-button"
               type="submit"
               aria-label="Send message"
-              disabled={!draft.trim() || socketState !== 'connected'}
+              disabled={
+                !draft.trim() ||
+                (selectedConversationId ? !deviceKeys : socketState !== 'connected')
+              }
             >
               <Icon name="arrow" size={18} />
             </button>
           </form>
-          <p className="composer-hint">Shared team room <span>·</span> Not end-to-end encrypted</p>
+          <p className="composer-hint">
+            {selectedConversationId
+              ? 'Experimental E2EE · No forward secrecy or verified contact keys'
+              : 'Shared team room · Not end-to-end encrypted'}
+          </p>
         </section>
         {profileDialogOpen && (
           <div className="modal-backdrop" role="presentation">
@@ -739,6 +1431,23 @@ function App() {
               {selectedProfile.isRegistered && !selectedProfile.hasProfile && (
                 <span className="profile-pending">Profile not set up yet</span>
               )}
+              {selectedProfile.isRegistered && !selectedProfile.hasDevice && (
+                <span className="profile-pending">Sign in and set up encrypted chat first</span>
+              )}
+              {profileError && <p className="form-error" role="alert">{profileError}</p>}
+              <button
+                className="primary-button profile-message-button"
+                type="button"
+                disabled={!selectedProfile.hasDevice}
+                onClick={() => void startDirectConversation(selectedProfile)}
+              >
+                {!selectedProfile.isRegistered
+                  ? 'Not on Howdy yet'
+                  : selectedProfile.hasDevice
+                    ? 'Start direct chat'
+                    : 'Encryption setup required'}
+                {selectedProfile.hasDevice && <Icon name="arrow" size={18} />}
+              </button>
             </section>
           </div>
         )}

@@ -8,10 +8,12 @@
     "dev": "vite",
     "build": "wrangler types && tsc -b && vite build",
     "lint": "oxlint",
+    "test:e2ee": "node --experimental-strip-types --test e2ee.test.ts",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
+    "@scure/bip39": "^2.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

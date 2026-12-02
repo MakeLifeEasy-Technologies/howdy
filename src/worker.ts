@@ -38,6 +38,7 @@ interface DirectoryProfileRow extends ProfileRow {
   userId: string
   email: string
   hasProfile: number
+  hasDevice: number
 }
 
 type AuthenticatedUser =
@@ -584,7 +585,11 @@ async function listUserProfiles(
          AS displayName,
        COALESCE(profiles.about, '') AS about,
        COALESCE(profiles.updated_at, 0) AS updatedAt,
-       CASE WHEN profiles.user_id IS NULL THEN 0 ELSE 1 END AS hasProfile
+       CASE WHEN profiles.user_id IS NULL THEN 0 ELSE 1 END AS hasProfile,
+       CASE WHEN EXISTS (
+         SELECT 1 FROM devices
+         WHERE devices.user_id = users.id AND devices.revoked_at IS NULL
+       ) THEN 1 ELSE 0 END AS hasDevice
      FROM users
      LEFT JOIN user_profiles profiles ON profiles.user_id = users.id
      WHERE users.email IS NOT NULL`,
@@ -601,6 +606,7 @@ async function listUserProfiles(
         about: account?.about ?? '',
         updatedAt: account?.updatedAt ?? 0,
         hasProfile: account?.hasProfile === 1,
+        hasDevice: account?.hasDevice === 1,
         isRegistered: Boolean(account),
       }
     })
@@ -702,7 +708,11 @@ export default {
         return connectToTeamChat(request, env, auth.user)
       }
     }
-    if (url.pathname.startsWith('/api/conversations') || url.pathname.startsWith('/api/devices')) {
+    if (
+      url.pathname === '/api/key-backup' ||
+      url.pathname.startsWith('/api/conversations') ||
+      url.pathname.startsWith('/api/devices')
+    ) {
       const auth = await findCurrentUser(request, env)
       if (!auth.ok) return auth.response
 

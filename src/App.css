@@ -666,6 +666,14 @@ kbd {
   background: #f3f7f3;
 }
 
+.direct-conversations {
+  margin-top: 20px;
+}
+
+.direct-conversations .person-row.selected {
+  background: #f3f7f3;
+}
+
 .people-directory {
   margin-top: 21px;
   padding-top: 17px;
@@ -1303,6 +1311,95 @@ kbd {
   font-size: 10px;
 }
 
+.profile-message-button {
+  width: 100%;
+  justify-content: center;
+  margin-top: 18px;
+}
+
+.crypto-setup-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 24px;
+  background: #f4f7f3;
+}
+
+.crypto-setup-card {
+  width: min(580px, 100%);
+  padding: 38px;
+  border: 1px solid #e8eee8;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 20px 70px rgba(32, 54, 39, .09);
+}
+
+.crypto-setup-brand {
+  margin-bottom: 36px;
+  color: var(--ink);
+}
+
+.crypto-setup-card h1 {
+  margin: 12px 0;
+  color: var(--ink);
+  font-family: Manrope, sans-serif;
+  font-size: 29px;
+  letter-spacing: -.8px;
+}
+
+.crypto-setup-card > p {
+  color: #758078;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.recovery-words {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin: 20px 0;
+}
+
+.recovery-words span {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 7px;
+  border: 1px solid #e7ece7;
+  border-radius: 7px;
+  color: #34443a;
+  font-size: 11px;
+  user-select: all;
+}
+
+.recovery-words b {
+  color: #a0aaa2;
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.crypto-setup-card .crypto-warning {
+  margin: 20px 0;
+  padding: 12px;
+  border-radius: 8px;
+  color: #7e633b;
+  background: #fbf6eb;
+  font-size: 10px;
+}
+
+.crypto-setup-card .primary-button {
+  width: 100%;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.crypto-signout {
+  display: block;
+  margin-top: 18px;
+  text-align: center;
+}
+
 .modal-close {
   position: absolute;
   top: 16px;
@@ -1433,6 +1530,24 @@ kbd {
 }
 
 @media (max-width: 640px) {
+  .crypto-setup-page {
+    align-items: start;
+    padding: 14px;
+  }
+
+  .crypto-setup-card {
+    margin: 14px 0;
+    padding: 24px 18px;
+  }
+
+  .recovery-words {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .recovery-words span {
+    overflow-wrap: anywhere;
+  }
+
   .login-page {
     display: flex;
     flex-direction: column;

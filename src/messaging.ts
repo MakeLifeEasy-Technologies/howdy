@@ -22,6 +22,9 @@ interface ConversationRow {
   member_count: number
   last_message_id: string | null
   last_message_at: number | null
+  peer_user_id: string | null
+  peer_email: string | null
+  peer_name: string | null
 }
 
 interface MessageRow {
@@ -37,12 +40,22 @@ interface MessageRow {
   envelope_ciphertext: string
 }
 
+interface KeyBackupRow {
+  protocol_version: number
+  identity_public_key: string
+  salt: string
+  iv: string
+  ciphertext: string
+  created_at: number
+}
+
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+$/
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const CONVERSATION_ID_PATTERN = /^[a-zA-Z0-9_-]{16,64}$/
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/
 const MAX_MESSAGE_BODY_BYTES = 1_100_000
 const MAX_ACTIVE_DEVICES = 64
+const MAX_KEY_BACKUP_BYTES = 16_384
 
 function isBase64Url(value: unknown, maxLength: number): value is string {
   return (
@@ -86,14 +99,27 @@ async function listConversations(
         ORDER BY messages.created_at DESC, messages.id DESC LIMIT 1) AS last_message_id,
       (SELECT messages.created_at FROM messages
         WHERE messages.conversation_id = c.id
-        ORDER BY messages.created_at DESC, messages.id DESC LIMIT 1) AS last_message_at
+        ORDER BY messages.created_at DESC, messages.id DESC LIMIT 1) AS last_message_at,
+      peer.user_id AS peer_user_id,
+      peer_user.email AS peer_email,
+      COALESCE(
+        peer_profile.display_name,
+        substr(peer_user.email, 1, instr(peer_user.email, '@') - 1)
+      ) AS peer_name
     FROM conversations c
     JOIN conversation_members mine ON mine.conversation_id = c.id
+    LEFT JOIN conversation_members peer
+      ON peer.conversation_id = c.id
+      AND peer.user_id != ?
+      AND peer.left_at IS NULL
+      AND c.kind = 'direct'
+    LEFT JOIN users peer_user ON peer_user.id = peer.user_id
+    LEFT JOIN user_profiles peer_profile ON peer_profile.user_id = peer.user_id
     WHERE mine.user_id = ? AND mine.left_at IS NULL
     ORDER BY COALESCE(last_message_at, c.created_at) DESC, c.id DESC
     LIMIT 100`,
   )
-    .bind(userId)
+    .bind(userId, userId)
     .all<ConversationRow>()
 
   return jsonResponse({ conversations: result.results ?? [] })
@@ -225,6 +251,18 @@ async function registerDevice(
     return errorResponse('A device ID and valid public keys are required.', 400)
   }
 
+  const keyBackup = await env.DB.prepare(
+    'SELECT identity_public_key FROM user_key_backups WHERE user_id = ?',
+  )
+    .bind(userId)
+    .first<{ identity_public_key: string }>()
+  if (!keyBackup) {
+    return errorResponse('Set up your recovery phrase before registering this device.', 428)
+  }
+  if (keyBackup.identity_public_key !== identityPublicKey) {
+    return errorResponse('This device does not match your account encryption key.', 409)
+  }
+
   const existing = await env.DB.prepare(
     'SELECT id, user_id, identity_public_key, signing_public_key FROM devices WHERE id = ?',
   )
@@ -251,6 +289,73 @@ async function registerDevice(
     .run()
 
   return jsonResponse({ device: { id }, existing: false }, 201)
+}
+
+function formatKeyBackup(backup: KeyBackupRow) {
+  return {
+    protocolVersion: backup.protocol_version,
+    identityPublicKey: backup.identity_public_key,
+    salt: backup.salt,
+    iv: backup.iv,
+    ciphertext: backup.ciphertext,
+    createdAt: backup.created_at,
+  }
+}
+
+async function getKeyBackup(env: MessagingEnv, userId: string): Promise<Response> {
+  const backup = await env.DB.prepare(
+    `SELECT protocol_version, identity_public_key, salt, iv, ciphertext, created_at
+     FROM user_key_backups WHERE user_id = ?`,
+  )
+    .bind(userId)
+    .first<KeyBackupRow>()
+  return jsonResponse({ backup: backup ? formatKeyBackup(backup) : null })
+}
+
+async function saveKeyBackup(
+  request: Request,
+  env: MessagingEnv,
+  userId: string,
+): Promise<Response> {
+  const body = await readJson(request, MAX_KEY_BACKUP_BYTES)
+  if (
+    !body ||
+    body.protocolVersion !== 1 ||
+    !isBase64Url(body.identityPublicKey, 4096) ||
+    !isBase64Url(body.salt, 64) ||
+    !isBase64Url(body.iv, 32) ||
+    !isBase64Url(body.ciphertext, 8192)
+  ) {
+    return errorResponse('The encrypted account-key backup is invalid.', 400)
+  }
+
+  const createdAt = Math.floor(Date.now() / 1000)
+  await env.DB.prepare(
+    `INSERT INTO user_key_backups
+      (user_id, protocol_version, identity_public_key, salt, iv, ciphertext, created_at)
+     VALUES (?, 1, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO NOTHING`,
+  )
+    .bind(userId, body.identityPublicKey, body.salt, body.iv, body.ciphertext, createdAt)
+    .run()
+
+  const backup = await env.DB.prepare(
+    `SELECT protocol_version, identity_public_key, salt, iv, ciphertext, created_at
+     FROM user_key_backups WHERE user_id = ?`,
+  )
+    .bind(userId)
+    .first<KeyBackupRow>()
+  if (
+    !backup ||
+    backup.identity_public_key !== body.identityPublicKey ||
+    backup.salt !== body.salt ||
+    backup.iv !== body.iv ||
+    backup.ciphertext !== body.ciphertext
+  ) {
+    return errorResponse('An account key backup already exists and cannot be replaced.', 409)
+  }
+
+  return jsonResponse({ backup: formatKeyBackup(backup) }, 201)
 }
 
 async function listDevices(env: MessagingEnv, userId: string): Promise<Response> {
@@ -549,6 +654,12 @@ export async function handleMessagingRequest(
 ): Promise<Response | null> {
   const url = new URL(request.url)
 
+  if (url.pathname === '/api/key-backup' && request.method === 'GET') {
+    return getKeyBackup(env, userId)
+  }
+  if (url.pathname === '/api/key-backup' && request.method === 'POST') {
+    return saveKeyBackup(request, env, userId)
+  }
   if (url.pathname === '/api/conversations' && request.method === 'GET') {
     return listConversations(env, userId)
   }
