@@ -409,8 +409,16 @@ async function saveManagedKeyEscrow(setup: ManagedKeySetup): Promise<void> {
   if (!response.ok) {
     throw new Error(await getApiError(response, 'Unable to save automatic key recovery.'))
   }
-  const escrow = getManagedKeyEscrow(await response.json())
-  if (!escrow || escrow.identityPublicKey !== setup.deviceKeys.identityPublicKey) {
+  const body: unknown = await response.json()
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('escrow' in body) ||
+    typeof body.escrow !== 'object' ||
+    body.escrow === null ||
+    !('identityPublicKey' in body.escrow) ||
+    body.escrow.identityPublicKey !== setup.deviceKeys.identityPublicKey
+  ) {
     throw new Error('The key service returned an invalid escrow record.')
   }
 }
