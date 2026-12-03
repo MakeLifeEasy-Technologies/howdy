@@ -36,6 +36,7 @@ interface ConversationRow {
   peer_email: string | null
   peer_name: string | null
   peer_is_online: number
+  peer_last_seen_at: number | null
 }
 
 interface MessageRow {
@@ -131,7 +132,10 @@ async function listConversations(
         WHERE presence_device.user_id = peer.user_id
           AND presence_device.revoked_at IS NULL
           AND presence_device.last_seen_at >= ?
-      ) THEN 1 ELSE 0 END AS peer_is_online
+      ) THEN 1 ELSE 0 END AS peer_is_online,
+      (SELECT MAX(presence_device.last_seen_at) FROM devices presence_device
+        WHERE presence_device.user_id = peer.user_id
+          AND presence_device.revoked_at IS NULL) AS peer_last_seen_at
     FROM conversations c
     JOIN conversation_members mine ON mine.conversation_id = c.id
     LEFT JOIN conversation_members peer

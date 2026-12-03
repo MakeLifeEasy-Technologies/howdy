@@ -32,6 +32,7 @@ type Conversation = {
   peerEmail: string | null
   peerName: string | null
   peerIsOnline: boolean
+  peerLastSeenAt: number | null
 }
 type ConversationDevice = RecipientDevice & {
   user_id: string
@@ -277,6 +278,10 @@ function getConversations(body: unknown): Conversation[] {
           ? conversation.peer_name
           : null,
       peerIsOnline: 'peer_is_online' in conversation && conversation.peer_is_online === 1,
+      peerLastSeenAt:
+        'peer_last_seen_at' in conversation && typeof conversation.peer_last_seen_at === 'number'
+          ? conversation.peer_last_seen_at
+          : null,
     }]
   })
 }
@@ -514,6 +519,26 @@ function formatTime(createdAt: number): string {
     hour: 'numeric',
     minute: '2-digit',
   })
+}
+
+function formatLastSeen(lastSeenAt: number | null): string {
+  if (lastSeenAt === null) return 'Offline'
+
+  const lastSeen = new Date(lastSeenAt * 1000)
+  const now = new Date()
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const lastSeenStart = new Date(lastSeen.getFullYear(), lastSeen.getMonth(), lastSeen.getDate())
+  const daysAgo = Math.round((todayStart.getTime() - lastSeenStart.getTime()) / 86_400_000)
+  const time = lastSeen.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+
+  if (daysAgo === 0) return `Last seen today at ${time}`
+  if (daysAgo === 1) return `Last seen yesterday at ${time}`
+  const date = lastSeen.toLocaleDateString([], {
+    month: 'short',
+    day: 'numeric',
+    year: lastSeen.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  })
+  return `Last seen ${date} at ${time}`
 }
 
 function localDateKey(createdAt: number): string {
@@ -1417,7 +1442,7 @@ function App() {
                       <span className="conversation-copy">
                         <span className="conversation-name">{name}</span>
                         <span className={`conversation-preview${conversation.peerIsOnline ? ' presence-online' : ''}`}>
-                          {conversation.peerIsOnline ? 'Online' : 'Offline'}
+                          {conversation.peerIsOnline ? 'Online' : formatLastSeen(conversation.peerLastSeenAt)}
                         </span>
                       </span>
                       {(unreadCounts[conversation.id] ?? 0) > 0 && (
@@ -1504,7 +1529,9 @@ function App() {
                     : 'team-presence'
                 }>
                   {activeConversationIsDirect
-                    ? activeConversation?.peerIsOnline ? 'Online' : 'Offline'
+                    ? activeConversation?.peerIsOnline
+                      ? 'Online'
+                      : formatLastSeen(activeConversation?.peerLastSeenAt ?? null)
                     : teamActivePeopleCount === null ? '— active' : `${teamActivePeopleCount} active`}
                 </p>
               </div>
