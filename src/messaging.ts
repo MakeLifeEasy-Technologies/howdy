@@ -537,16 +537,15 @@ async function listConversationDevices(
   if (!membership) return errorResponse('Conversation not found.', 404)
 
   const result = await env.DB.prepare(
-    `SELECT d.id, d.user_id, d.identity_public_key, d.signing_public_key
+    `SELECT d.id, d.user_id, d.identity_public_key, d.signing_public_key, d.revoked_at
      FROM devices d
      JOIN conversation_members members ON members.user_id = d.user_id
      WHERE members.conversation_id = ?
        AND members.left_at IS NULL
-       AND d.revoked_at IS NULL
      ORDER BY d.user_id, d.created_at`,
   )
     .bind(conversationId)
-    .all<Pick<DeviceRow, 'id' | 'user_id' | 'identity_public_key' | 'signing_public_key'>>()
+    .all<Pick<DeviceRow, 'id' | 'user_id' | 'identity_public_key' | 'signing_public_key' | 'revoked_at'>>()
 
   return jsonResponse({ devices: result.results ?? [] })
 }

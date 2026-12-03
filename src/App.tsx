@@ -35,6 +35,7 @@ type Conversation = {
 type ConversationDevice = RecipientDevice & {
   user_id: string
   signing_public_key: string
+  revoked_at: number | null
 }
 type DirectChatMessage = EncryptedDirectMessage & { text: string }
 type ChatMessage = {
@@ -317,7 +318,9 @@ function getConversationDevices(body: unknown): ConversationDevice[] {
       'identity_public_key' in device &&
       typeof device.identity_public_key === 'string' &&
       'signing_public_key' in device &&
-      typeof device.signing_public_key === 'string',
+      typeof device.signing_public_key === 'string' &&
+      'revoked_at' in device &&
+      (device.revoked_at === null || typeof device.revoked_at === 'number'),
   )
 }
 
@@ -1094,6 +1097,7 @@ function App() {
           return
         }
         const recipients = getConversationDevices(await devicesResponse.json())
+          .filter((device) => device.revoked_at === null)
         const clientMessageId = crypto.randomUUID()
         const encrypted = await encryptDirectMessage(
           deviceKeys,
