@@ -35,6 +35,7 @@ interface ConversationRow {
   peer_user_id: string | null
   peer_email: string | null
   peer_name: string | null
+  peer_is_online: number
 }
 
 interface MessageRow {
@@ -124,7 +125,13 @@ async function listConversations(
       COALESCE(
         peer_profile.display_name,
         substr(peer_user.email, 1, instr(peer_user.email, '@') - 1)
-      ) AS peer_name
+      ) AS peer_name,
+      CASE WHEN EXISTS (
+        SELECT 1 FROM devices presence_device
+        WHERE presence_device.user_id = peer.user_id
+          AND presence_device.revoked_at IS NULL
+          AND presence_device.last_seen_at >= ?
+      ) THEN 1 ELSE 0 END AS peer_is_online
     FROM conversations c
     JOIN conversation_members mine ON mine.conversation_id = c.id
     LEFT JOIN conversation_members peer
@@ -138,7 +145,7 @@ async function listConversations(
     ORDER BY COALESCE(last_message_at, c.created_at) DESC, c.id DESC
     LIMIT 100`,
   )
-    .bind(userId, userId)
+    .bind(Math.floor(Date.now() / 1000) - 90, userId, userId)
     .all<ConversationRow>()
 
   return jsonResponse({ conversations: result.results ?? [] })

@@ -847,6 +847,15 @@ kbd {
   font-size: 10px;
 }
 
+.conversation-preview.presence-online,
+.chat-person p.presence-online {
+  color: #3f8658;
+}
+
+.chat-person p.presence-offline {
+  color: #939b94;
+}
+
 .conversation-meta {
   display: flex;
   align-self: stretch;

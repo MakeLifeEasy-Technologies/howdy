@@ -31,6 +31,7 @@ type Conversation = {
   peerUserId: string | null
   peerEmail: string | null
   peerName: string | null
+  peerIsOnline: boolean
 }
 type ConversationDevice = RecipientDevice & {
   user_id: string
@@ -275,6 +276,7 @@ function getConversations(body: unknown): Conversation[] {
         'peer_name' in conversation && typeof conversation.peer_name === 'string'
           ? conversation.peer_name
           : null,
+      peerIsOnline: 'peer_is_online' in conversation && conversation.peer_is_online === 1,
     }]
   })
 }
@@ -575,6 +577,7 @@ function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [socketState, setSocketState] = useState<SocketState>('connecting')
+  const [teamActivePeopleCount, setTeamActivePeopleCount] = useState<number | null>(null)
   const [chatError, setChatError] = useState('')
   const socketRef = useRef<WebSocket | null>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
@@ -795,6 +798,17 @@ function App() {
         typeof payload === 'object' &&
         payload !== null &&
         'type' in payload &&
+        payload.type === 'presence' &&
+        'activePeopleCount' in payload &&
+        typeof payload.activePeopleCount === 'number' &&
+        Number.isInteger(payload.activePeopleCount) &&
+        payload.activePeopleCount >= 0
+      ) {
+        setTeamActivePeopleCount(payload.activePeopleCount)
+      } else if (
+        typeof payload === 'object' &&
+        payload !== null &&
+        'type' in payload &&
         payload.type === 'error' &&
         'message' in payload &&
         typeof payload.message === 'string'
@@ -803,7 +817,10 @@ function App() {
       }
     }
     socket.onclose = () => {
-      if (active) setSocketState('disconnected')
+      if (active) {
+        setSocketState('disconnected')
+        setTeamActivePeopleCount(null)
+      }
     }
     socket.onerror = () => {
       if (active) setChatError('The team chat connection failed.')
@@ -848,6 +865,27 @@ function App() {
   }, [user, cryptoSetupState])
 
   useEffect(() => {
+    if (!user || !deviceKeys || cryptoSetupState !== 'ready') return
+
+    const heartbeat = async () => {
+      if (document.visibilityState !== 'visible') return
+      try {
+        await registerDeviceKeys(deviceKeys)
+      } catch {
+        // Presence expires automatically when this device stops checking in.
+      }
+    }
+
+    void heartbeat()
+    const timer = window.setInterval(() => void heartbeat(), 30_000)
+    document.addEventListener('visibilitychange', heartbeat)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', heartbeat)
+    }
+  }, [user, deviceKeys, cryptoSetupState])
+
+  useEffect(() => {
     if (!user || cryptoSetupState !== 'ready') return
     let active = true
 
@@ -862,10 +900,25 @@ function App() {
       }
     }
 
+    const refreshConversationStatus = async () => {
+      try {
+        const response = await fetch('/api/conversations', { credentials: 'same-origin' })
+        if (!response.ok) return
+        const body: unknown = await response.json()
+        if (active) setConversations(getConversations(body))
+      } catch {
+        // Keep the last known status until a later refresh succeeds.
+      }
+    }
+
     const refreshWhenVisible = () => {
-      if (document.visibilityState === 'visible') void refreshUnreadCounts()
+      if (document.visibilityState === 'visible') {
+        void refreshUnreadCounts()
+        void refreshConversationStatus()
+      }
     }
     void refreshUnreadCounts()
+    void refreshConversationStatus()
     const timer = window.setInterval(refreshWhenVisible, 15_000)
     document.addEventListener('visibilitychange', refreshWhenVisible)
     return () => {
@@ -1203,7 +1256,7 @@ function App() {
           </a>
           {cryptoSetupState === 'loading' && (
             <>
-              <h1>Preparing encrypted chat…</h1>
+              <h1>Preparing your chats…</h1>
               <p>Checking this browser’s private device keys.</p>
             </>
           )}
@@ -1243,7 +1296,7 @@ function App() {
           )}
           {cryptoSetupState === 'error' && (
             <>
-              <h1>Encrypted chat could not start</h1>
+              <h1>Chats could not start</h1>
               <p className="form-error" role="alert">
                 {cryptoError || 'The browser could not initialize private device keys.'}
               </p>
@@ -1314,7 +1367,7 @@ function App() {
                 Set up your profile <span>→</span>
               </button>
             )}
-            <div className="list-heading">TEAM <span>1</span></div>
+            <div className="list-heading">TEAM</div>
             <button
               className={`conversation-row${selectedConversationId === null ? ' selected' : ''}`}
               type="button"
@@ -1326,7 +1379,9 @@ function App() {
               <span className="avatar avatar-mint">HQ</span>
               <span className="conversation-copy">
                 <span className="conversation-name">Company team</span>
-                <span className="conversation-preview">Shared with active employees</span>
+                <span className="conversation-preview">
+                  {teamActivePeopleCount === null ? '— active' : `${teamActivePeopleCount} active`}
+                </span>
               </span>
             </button>
             <div className="direct-conversations">
@@ -1361,7 +1416,9 @@ function App() {
                       <span className="avatar avatar-violet">{initials(name)}</span>
                       <span className="conversation-copy">
                         <span className="conversation-name">{name}</span>
-                        <span className="conversation-preview">Encrypted direct chat</span>
+                        <span className={`conversation-preview${conversation.peerIsOnline ? ' presence-online' : ''}`}>
+                          {conversation.peerIsOnline ? 'Online' : 'Offline'}
+                        </span>
                       </span>
                       {(unreadCounts[conversation.id] ?? 0) > 0 && (
                         <span className="unread-badge" aria-label={`${unreadCounts[conversation.id]} unread messages`}>
@@ -1409,7 +1466,7 @@ function App() {
                       {!person.isRegistered
                         ? 'Not on Howdy yet'
                         : !person.hasDevice
-                          ? 'Encryption setup required'
+                          ? 'Account setup needed'
                         : person.about || person.email}
                     </span>
                   </span>
@@ -1420,8 +1477,8 @@ function App() {
           <footer className="sidebar-footer">
             <div className="encryption-icon">✳</div>
             <span>
-              <strong>Chats are different.</strong><br />
-              Team chat is plaintext; Howdy can recover direct-chat keys.
+              <strong>Stay connected.</strong><br />
+              Keep up with your team and conversations.
             </span>
           </footer>
         </aside>
@@ -1441,14 +1498,14 @@ function App() {
               </span>
               <div>
                 <h2>{activeConversationTitle}</h2>
-                <p>
+                <p className={
+                  activeConversationIsDirect
+                    ? activeConversation?.peerIsOnline ? 'presence-online' : 'presence-offline'
+                    : 'team-presence'
+                }>
                   {activeConversationIsDirect
-                    ? 'Server-recoverable encryption · not end-to-end'
-                    : socketState === 'connected'
-                      ? 'Connected'
-                      : socketState === 'connecting'
-                        ? 'Connecting…'
-                        : 'Disconnected'}
+                    ? activeConversation?.peerIsOnline ? 'Online' : 'Offline'
+                    : teamActivePeopleCount === null ? '— active' : `${teamActivePeopleCount} active`}
                 </p>
               </div>
             </div>
@@ -1461,7 +1518,7 @@ function App() {
               {selectedConversationId ? (
                 directMessages.length === 0 ? (
                   <p className="empty-search">
-                    {directMessagesLoading ? 'Loading encrypted messages…' : 'No messages yet. Start a conversation.'}
+                    {directMessagesLoading ? 'Loading messages…' : 'No messages yet. Start a conversation.'}
                   </p>
                 ) : directMessages.map((message, index) => {
                   const ownMessage = message.senderId === user.id
@@ -1509,12 +1566,12 @@ function App() {
           <form className="composer" onSubmit={sendMessage}>
             <div className="composer-input">
               <input
-                aria-label={selectedConversationId ? 'Send an encrypted direct message' : 'Message the team'}
+                aria-label={selectedConversationId ? 'Send a direct message' : 'Message the team'}
                 autoComplete="off"
                 maxLength={2000}
                 placeholder={
                   selectedConversationId
-                    ? 'Write an encrypted message…'
+                    ? 'Write a message…'
                     : socketState === 'connected'
                       ? 'Write a message…'
                       : 'Connecting to team chat…'
@@ -1542,8 +1599,8 @@ function App() {
           </form>
           <p className="composer-hint">
             {selectedConversationId
-              ? 'Encrypted on your device; Howdy can recover keys · not E2EE'
-              : 'Shared team room · Not end-to-end encrypted'}
+              ? 'Direct conversation'
+              : 'Company team chat'}
           </p>
         </section>
         {profileDialogOpen && (
@@ -1626,7 +1683,7 @@ function App() {
                 <span className="profile-pending">Profile not set up yet</span>
               )}
               {selectedProfile.isRegistered && !selectedProfile.hasDevice && (
-                <span className="profile-pending">Sign in and set up encrypted chat first</span>
+                <span className="profile-pending">Sign in and finish account setup first</span>
               )}
               {profileError && <p className="form-error" role="alert">{profileError}</p>}
               <button
@@ -1639,7 +1696,7 @@ function App() {
                   ? 'Not on Howdy yet'
                   : selectedProfile.hasDevice
                     ? 'Start direct chat'
-                    : 'Encryption setup required'}
+                    : 'Account setup needed'}
                 {selectedProfile.hasDevice && <Icon name="arrow" size={18} />}
               </button>
             </section>

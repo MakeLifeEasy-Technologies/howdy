@@ -47,6 +47,7 @@ export class ConversationRoom extends DurableObject<Env> {
       const [client, server] = Object.values(pair)
       this.ctx.acceptWebSocket(server)
       server.serializeAttachment({ userId, email })
+      this.broadcastTeamPresence()
       return new Response(null, { status: 101, webSocket: client })
     }
 
@@ -66,6 +67,31 @@ export class ConversationRoom extends DurableObject<Env> {
       } catch (error) {
         console.error('Realtime message notification failed for a conversation socket.', error)
         socket.close(1011, 'Unable to send notification.')
+      }
+    }
+  }
+
+  private broadcastTeamPresence(): void {
+    const sockets = this.ctx.getWebSockets().filter((socket) => {
+      if (socket.readyState !== WebSocket.OPEN) return false
+      try {
+        return isTeamChatIdentity(socket.deserializeAttachment())
+      } catch {
+        return false
+      }
+    })
+    const activePeopleCount = new Set(
+      sockets.flatMap((socket) => {
+        const attachment: unknown = socket.deserializeAttachment()
+        return isTeamChatIdentity(attachment) ? [attachment.userId] : []
+      }),
+    ).size
+    const payload = JSON.stringify({ type: 'presence', activePeopleCount })
+    for (const socket of sockets) {
+      try {
+        socket.send(payload)
+      } catch {
+        socket.close(1011, 'Unable to update team presence.')
       }
     }
   }
@@ -169,14 +195,18 @@ export class ConversationRoom extends DurableObject<Env> {
   }
 
   webSocketClose(socket: WebSocket, code: number, reason: string): void {
+    const isTeamSocket = isTeamChatIdentity(socket.deserializeAttachment())
     if (code >= 1000 && code < 5000 && ![1004, 1005, 1006, 1015].includes(code)) {
       socket.close(code, reason)
     } else {
       socket.close()
     }
+    if (isTeamSocket) this.broadcastTeamPresence()
   }
 
   webSocketError(socket: WebSocket): void {
+    const isTeamSocket = isTeamChatIdentity(socket.deserializeAttachment())
     socket.close(1011, 'WebSocket error.')
+    if (isTeamSocket) this.broadcastTeamPresence()
   }
 }
