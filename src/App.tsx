@@ -278,6 +278,25 @@ function getConversations(body: unknown): Conversation[] {
   })
 }
 
+function getUnreadCounts(body: unknown): Record<string, number> {
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('unread' in body) ||
+    typeof body.unread !== 'object' ||
+    body.unread === null ||
+    Array.isArray(body.unread)
+  ) {
+    return {}
+  }
+  return Object.fromEntries(
+    Object.entries(body.unread).filter(
+      ([conversationId, count]) =>
+        typeof conversationId === 'string' && typeof count === 'number' && count > 0,
+    ),
+  )
+}
+
 function getConversationDevices(body: unknown): ConversationDevice[] {
   if (
     typeof body !== 'object' ||
@@ -508,6 +527,7 @@ function App() {
   const [cryptoError, setCryptoError] = useState('')
   const [resetAcknowledged, setResetAcknowledged] = useState(false)
   const [conversations, setConversations] = useState<Conversation[]>([])
+  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({})
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null)
   const [directMessages, setDirectMessages] = useState<DirectChatMessage[]>([])
   const [loadedDirectConversationId, setLoadedDirectConversationId] = useState<string | null>(null)
@@ -763,6 +783,11 @@ function App() {
   }, [messages, directMessages])
 
   useEffect(() => {
+    const totalUnread = Object.values(unreadCounts).reduce((total, count) => total + count, 0)
+    document.title = totalUnread > 0 ? `(${Math.min(99, totalUnread)}) Howdy` : 'Howdy'
+  }, [unreadCounts])
+
+  useEffect(() => {
     if (!user || cryptoSetupState !== 'ready') return
     let active = true
 
@@ -785,6 +810,34 @@ function App() {
   }, [user, cryptoSetupState])
 
   useEffect(() => {
+    if (!user || cryptoSetupState !== 'ready') return
+    let active = true
+
+    const refreshUnreadCounts = async () => {
+      try {
+        const response = await fetch('/api/conversations/unread', { credentials: 'same-origin' })
+        if (!response.ok) return
+        const body: unknown = await response.json()
+        if (active) setUnreadCounts(getUnreadCounts(body))
+      } catch {
+        // The next refresh will reconcile counts when the network is available.
+      }
+    }
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') void refreshUnreadCounts()
+    }
+    void refreshUnreadCounts()
+    const timer = window.setInterval(refreshWhenVisible, 15_000)
+    document.addEventListener('visibilitychange', refreshWhenVisible)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+    }
+  }, [user, cryptoSetupState])
+
+  useEffect(() => {
     if (!selectedConversationId || !deviceKeys) return
     let active = true
     const conversationId = selectedConversationId
@@ -795,6 +848,20 @@ function App() {
         if (!active) return
         setDirectMessages(decryptedMessages)
         setDirectError('')
+        try {
+          await fetch(`/api/conversations/${conversationId}/read`, {
+            method: 'POST',
+            credentials: 'same-origin',
+          })
+          const unreadResponse = await fetch('/api/conversations/unread', {
+            credentials: 'same-origin',
+          })
+          if (active && unreadResponse.ok) {
+            setUnreadCounts(getUnreadCounts(await unreadResponse.json()))
+          }
+        } catch {
+          // The unread count refresh will retry when connectivity returns.
+        }
       } catch (error) {
         if (!active) return
         setDirectError(error instanceof Error ? error.message : 'Unable to decrypt direct messages.')
@@ -1224,7 +1291,17 @@ function App() {
               </span>
             </button>
             <div className="direct-conversations">
-              <div className="list-heading">DIRECT CHATS <span>{directConversations.length}</span></div>
+              <div className="list-heading">
+                DIRECT CHATS
+                <span className="direct-chat-counts">
+                  {Object.values(unreadCounts).reduce((total, count) => total + count, 0) > 0 && (
+                    <b className="unread-badge unread-badge-total">
+                      {Math.min(99, Object.values(unreadCounts).reduce((total, count) => total + count, 0))}
+                    </b>
+                  )}
+                  {directConversations.length}
+                </span>
+              </div>
               {directConversations.length === 0 ? (
                 <p className="directory-empty">Choose someone below to start a private chat.</p>
               ) : directConversations.map((conversation) => {
@@ -1247,6 +1324,11 @@ function App() {
                         <span className="conversation-name">{name}</span>
                         <span className="conversation-preview">Encrypted direct chat</span>
                       </span>
+                      {(unreadCounts[conversation.id] ?? 0) > 0 && (
+                        <span className="unread-badge" aria-label={`${unreadCounts[conversation.id]} unread messages`}>
+                          {Math.min(99, unreadCounts[conversation.id])}
+                        </span>
+                      )}
                     </button>
                   )
                 })}

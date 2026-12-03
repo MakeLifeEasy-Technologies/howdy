@@ -655,6 +655,76 @@ async function listMessages(
   return jsonResponse({ messages })
 }
 
+async function listUnreadCounts(env: MessagingEnv, userId: string): Promise<Response> {
+  const result = await env.DB.prepare(
+    `SELECT message.conversation_id, COUNT(*) AS unread_count
+     FROM messages message
+     JOIN conversation_members mine
+       ON mine.conversation_id = message.conversation_id
+       AND mine.user_id = ?
+       AND mine.left_at IS NULL
+     WHERE message.sender_id != ?
+       AND EXISTS (
+         SELECT 1
+         FROM message_envelopes envelope
+         JOIN devices recipient_device
+           ON recipient_device.id = envelope.recipient_device_id
+         WHERE envelope.message_id = message.id
+           AND recipient_device.user_id = ?
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM message_receipts receipt
+         JOIN devices read_device ON read_device.id = receipt.device_id
+         WHERE receipt.message_id = message.id
+           AND read_device.user_id = ?
+           AND receipt.read_at IS NOT NULL
+       )
+     GROUP BY message.conversation_id`,
+  )
+    .bind(userId, userId, userId, userId)
+    .all<{ conversation_id: string; unread_count: number }>()
+
+  return jsonResponse({
+    unread: Object.fromEntries(
+      (result.results ?? []).map(({ conversation_id, unread_count }) => [conversation_id, unread_count]),
+    ),
+  })
+}
+
+async function markConversationRead(
+  env: MessagingEnv,
+  userId: string,
+  conversationId: string,
+): Promise<Response> {
+  const membership = await env.DB.prepare(
+    `SELECT 1 FROM conversation_members
+     WHERE conversation_id = ? AND user_id = ? AND left_at IS NULL`,
+  )
+    .bind(conversationId, userId)
+    .first()
+  if (!membership) return errorResponse('Conversation not found.', 404)
+
+  const now = Math.floor(Date.now() / 1000)
+  await env.DB.prepare(
+    `INSERT INTO message_receipts (message_id, device_id, delivered_at, read_at)
+     SELECT DISTINCT message.id, recipient_device.id, ?, ?
+     FROM messages message
+     JOIN message_envelopes envelope ON envelope.message_id = message.id
+     JOIN devices recipient_device ON recipient_device.id = envelope.recipient_device_id
+     WHERE message.conversation_id = ?
+       AND message.sender_id != ?
+       AND recipient_device.user_id = ?
+     ON CONFLICT(message_id, device_id) DO UPDATE SET
+       delivered_at = COALESCE(message_receipts.delivered_at, excluded.delivered_at),
+       read_at = excluded.read_at`,
+  )
+    .bind(now, now, conversationId, userId, userId)
+    .run()
+
+  return jsonResponse({ markedRead: true })
+}
+
 async function sendMessage(
   request: Request,
   env: MessagingEnv,
@@ -839,6 +909,9 @@ export async function handleMessagingRequest(
   if (url.pathname === '/api/conversations' && request.method === 'GET') {
     return listConversations(env, userId)
   }
+  if (url.pathname === '/api/conversations/unread' && request.method === 'GET') {
+    return listUnreadCounts(env, userId)
+  }
   if (url.pathname === '/api/conversations/direct' && request.method === 'POST') {
     return createDirectConversation(request, env, userId)
   }
@@ -868,6 +941,9 @@ export async function handleMessagingRequest(
     }
     if (segments[3] === 'messages' && request.method === 'GET') {
       return listMessages(request, env, userId, conversationId)
+    }
+    if (segments[3] === 'read' && request.method === 'POST') {
+      return markConversationRead(env, userId, conversationId)
     }
     if (segments[3] === 'messages' && request.method === 'POST') {
       return sendMessage(request, env, userId, conversationId)
