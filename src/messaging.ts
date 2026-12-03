@@ -582,7 +582,18 @@ async function listMessages(
   if (!membership) return errorResponse('Conversation not found.', 404)
 
   const deviceId = new URL(request.url).searchParams.get('deviceId')
-  if (!deviceId || !(await getActiveSenderDevice(env, userId, conversationId, deviceId))) {
+  const device = deviceId
+    ? await env.DB.prepare(
+        `SELECT d.identity_public_key
+         FROM devices d
+         JOIN conversation_members members ON members.user_id = d.user_id
+         WHERE d.id = ? AND d.user_id = ? AND d.revoked_at IS NULL
+           AND members.conversation_id = ? AND members.left_at IS NULL`,
+      )
+        .bind(deviceId, userId, conversationId)
+        .first<{ identity_public_key: string }>()
+    : null
+  if (!device) {
     return errorResponse('An active device in this conversation is required.', 403)
   }
 
@@ -614,6 +625,7 @@ async function listMessages(
           ON recipient_device.id = envelope.recipient_device_id
         WHERE envelope.message_id = m.id
           AND recipient_device.user_id = ?
+          AND recipient_device.identity_public_key = ?
         ORDER BY recipient_device.revoked_at IS NULL DESC,
           recipient_device.created_at DESC,
           recipient_device.id
@@ -628,6 +640,7 @@ async function listMessages(
            ON recipient_device.id = envelope.recipient_device_id
          WHERE envelope.message_id = m.id
            AND recipient_device.user_id = ?
+           AND recipient_device.identity_public_key = ?
        )
        AND (? IS NULL OR (m.created_at, m.id) < (
          SELECT cursor.created_at, cursor.id FROM messages cursor
@@ -636,7 +649,17 @@ async function listMessages(
      ORDER BY m.created_at DESC, m.id DESC
      LIMIT ?`,
   )
-    .bind(userId, conversationId, userId, before, before, conversationId, limitValue)
+    .bind(
+      userId,
+      device.identity_public_key,
+      conversationId,
+      userId,
+      device.identity_public_key,
+      before,
+      before,
+      conversationId,
+      limitValue,
+    )
     .all<MessageRow>()
 
   const messages = (result.results ?? []).reverse().map((message) => ({
