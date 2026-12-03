@@ -608,11 +608,28 @@ async function listMessages(
       m.crypto_suite,
       m.ciphertext,
       m.created_at,
-      envelope.ciphertext AS envelope_ciphertext
+      (
+        SELECT envelope.ciphertext
+        FROM message_envelopes envelope
+        JOIN devices recipient_device
+          ON recipient_device.id = envelope.recipient_device_id
+        WHERE envelope.message_id = m.id
+          AND recipient_device.user_id = ?
+        ORDER BY recipient_device.revoked_at IS NULL DESC,
+          recipient_device.created_at DESC,
+          recipient_device.id
+        LIMIT 1
+      ) AS envelope_ciphertext
      FROM messages m
-     JOIN message_envelopes envelope
-       ON envelope.message_id = m.id AND envelope.recipient_device_id = ?
      WHERE m.conversation_id = ?
+       AND EXISTS (
+         SELECT 1
+         FROM message_envelopes envelope
+         JOIN devices recipient_device
+           ON recipient_device.id = envelope.recipient_device_id
+         WHERE envelope.message_id = m.id
+           AND recipient_device.user_id = ?
+       )
        AND (? IS NULL OR (m.created_at, m.id) < (
          SELECT cursor.created_at, cursor.id FROM messages cursor
          WHERE cursor.id = ? AND cursor.conversation_id = ?
@@ -620,7 +637,7 @@ async function listMessages(
      ORDER BY m.created_at DESC, m.id DESC
      LIMIT ?`,
   )
-    .bind(deviceId, conversationId, before, before, conversationId, limitValue)
+    .bind(userId, conversationId, userId, before, before, conversationId, limitValue)
     .all<MessageRow>()
 
   const messages = (result.results ?? []).reverse().map((message) => ({
