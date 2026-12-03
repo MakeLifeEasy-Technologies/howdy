@@ -2,8 +2,9 @@
   min-height: 100vh;
 }
 
-body:has(.messenger),
-#root:has(.messenger) {
+body.messenger-layout-active,
+html.messenger-layout-active,
+#root.messenger-layout-active {
   height: 100vh;
   height: 100dvh;
   min-height: 0;
@@ -960,6 +961,7 @@ kbd {
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding: 0 28px;
   border-bottom: 1px solid #edf0ec;
   background: #fff;
@@ -971,21 +973,32 @@ kbd {
 
 .chat-person {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 12px;
 }
 
+.chat-person > div {
+  min-width: 0;
+}
+
 .chat-person h2 {
+  overflow: hidden;
   margin: 0 0 4px;
   color: #313a33;
   font-size: 13px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-person p {
+  overflow: hidden;
   margin: 0;
   color: #72a27c;
   font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-actions {
@@ -1135,6 +1148,7 @@ kbd {
 
 .composer {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 11px;
   margin: 0 28px;
@@ -1613,6 +1627,17 @@ kbd {
     border-right: 0;
   }
 
+  .sidebar-header {
+    height: calc(76px + env(safe-area-inset-top, 0px));
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+  }
+
+  .sidebar-footer {
+    margin-bottom: max(17px, env(safe-area-inset-bottom, 0px));
+  }
+
   .messenger:not(.mobile-list-open) .sidebar {
     display: none;
   }
@@ -1630,8 +1655,9 @@ kbd {
   }
 
   .chat-header {
-    height: 68px;
-    padding: 0 14px;
+    height: calc(68px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) max(14px, env(safe-area-inset-right, 0px)) 0
+      max(14px, env(safe-area-inset-left, 0px));
   }
 
   .mobile-back {
@@ -1685,6 +1711,32 @@ kbd {
   }
 
   .composer-hint {
+    padding-bottom: max(8px, env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-height: 560px) and (min-width: 641px) {
+  .sidebar-header,
+  .chat-header {
+    height: 58px;
+  }
+
+  .sidebar-title-row {
+    padding-top: 8px;
+    padding-bottom: 12px;
+  }
+
+  .sidebar-footer {
+    margin-bottom: 10px;
+    padding: 8px;
+  }
+
+  .composer {
+    padding: 8px 12px;
+  }
+
+  .composer-hint {
+    padding-top: 6px;
     padding-bottom: 8px;
   }
 }

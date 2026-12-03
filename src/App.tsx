@@ -606,6 +606,16 @@ function App() {
   }, [])
 
   useEffect(() => {
+    const messengerActive = Boolean(user && cryptoSetupState === 'ready')
+    document.body.classList.toggle('messenger-layout-active', messengerActive)
+    document.documentElement.classList.toggle('messenger-layout-active', messengerActive)
+    return () => {
+      document.body.classList.remove('messenger-layout-active')
+      document.documentElement.classList.remove('messenger-layout-active')
+    }
+  }, [user, cryptoSetupState])
+
+  useEffect(() => {
     if (!user) return
     let active = true
 
