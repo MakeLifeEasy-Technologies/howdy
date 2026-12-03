@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   createManagedKeySetup,
   deleteSavedDeviceKeys,
@@ -512,6 +512,31 @@ function formatTime(createdAt: number): string {
     hour: 'numeric',
     minute: '2-digit',
   })
+}
+
+function localDateKey(createdAt: number): string {
+  const date = new Date(createdAt * 1000)
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`
+}
+
+function formatMessageDate(createdAt: number): string {
+  const messageDate = new Date(createdAt * 1000)
+  const today = new Date()
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+  const messageStart = new Date(
+    messageDate.getFullYear(),
+    messageDate.getMonth(),
+    messageDate.getDate(),
+  )
+  const daysAgo = Math.round((todayStart.getTime() - messageStart.getTime()) / 86_400_000)
+  if (daysAgo === 0) return 'TODAY'
+  if (daysAgo === 1) return 'YESTERDAY'
+  return messageDate.toLocaleDateString([], {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: messageDate.getFullYear() === today.getFullYear() ? undefined : 'numeric',
+  }).toUpperCase()
 }
 
 function App() {
@@ -1419,7 +1444,6 @@ function App() {
             </div>
           </header>
           <div className="message-scroll">
-            <div className="date-divider">{activeConversationTitle.toUpperCase()}</div>
             {selectedConversationId
               ? directError && <p className="form-error" role="alert">{directError}</p>
               : chatError && <p className="form-error" role="alert">{chatError}</p>}
@@ -1429,32 +1453,44 @@ function App() {
                   <p className="empty-search">
                     {directMessagesLoading ? 'Loading encrypted messages…' : 'No messages yet. Start a conversation.'}
                   </p>
-                ) : directMessages.map((message) => {
+                ) : directMessages.map((message, index) => {
                   const ownMessage = message.senderId === user.id
+                  const showDate =
+                    index === 0 ||
+                    localDateKey(directMessages[index - 1].createdAt) !== localDateKey(message.createdAt)
                   return (
-                    <div className={`message-row${ownMessage ? ' message-own' : ''}`} key={message.id}>
-                      <div className="message-content">
-                        <span className="message-author">
-                          {ownMessage ? 'You' : activeConversationTitle}
-                        </span>
-                        <div className="message-bubble">{message.text}</div>
-                        <span className="message-time">{formatTime(message.createdAt)}</span>
+                    <Fragment key={message.id}>
+                      {showDate && <div className="date-divider">{formatMessageDate(message.createdAt)}</div>}
+                      <div className={`message-row${ownMessage ? ' message-own' : ''}`}>
+                        <div className="message-content">
+                          <span className="message-author">
+                            {ownMessage ? 'You' : activeConversationTitle}
+                          </span>
+                          <div className="message-bubble">{message.text}</div>
+                          <span className="message-time">{formatTime(message.createdAt)}</span>
+                        </div>
                       </div>
-                    </div>
+                    </Fragment>
                   )
                 })
               ) : messages.length === 0 ? (
                 <p className="empty-search">No messages yet. Say hello to your team.</p>
-              ) : messages.map((message) => {
+              ) : messages.map((message, index) => {
                 const ownMessage = message.userId === user.id
+                const showDate =
+                  index === 0 ||
+                  localDateKey(messages[index - 1].createdAt) !== localDateKey(message.createdAt)
                 return (
-                  <div className={`message-row${ownMessage ? ' message-own' : ''}`} key={message.id}>
-                    <div className="message-content">
-                      <span className="message-author">{message.email}</span>
-                      <div className="message-bubble">{message.text}</div>
-                      <span className="message-time">{formatTime(message.createdAt)}</span>
+                  <Fragment key={message.id}>
+                    {showDate && <div className="date-divider">{formatMessageDate(message.createdAt)}</div>}
+                    <div className={`message-row${ownMessage ? ' message-own' : ''}`}>
+                      <div className="message-content">
+                        <span className="message-author">{message.email}</span>
+                        <div className="message-bubble">{message.text}</div>
+                        <span className="message-time">{formatTime(message.createdAt)}</span>
+                      </div>
                     </div>
-                  </div>
+                  </Fragment>
                 )
               })}
               <div ref={messagesEndRef} />
